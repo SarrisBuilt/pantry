@@ -1,10 +1,11 @@
-import Link from "next/link";
+import { ChevronRight, KeyRound, Users } from "lucide-react";
 import { isAiConfigured } from "@/lib/ai-config";
 import { requireSession } from "@/lib/auth";
 import { describeHousehold, readMealProfile } from "@/lib/meal-profile";
 import { withHouseholdScope } from "@/lib/tenant";
 import { saveMealProfileAction } from "../actions";
-import { btn, card, h1, input, navLink, pageHeader } from "../ui";
+import { Callout, PageHeader } from "../parts";
+import { summaryReset } from "../ui";
 import { GenerateButton } from "./GenerateButton";
 import { RecipeCard } from "./RecipeCard";
 import { RecipeTabs } from "./RecipeTabs";
@@ -40,65 +41,64 @@ export default async function RecipesPage() {
   ];
 
   return (
-    <main style={{ display: "grid", gap: "1.5rem" }}>
-      <header style={pageHeader}>
-        <h1 style={h1}>Recipes</h1>
-        <Link href="/" style={navLink}>← dashboard</Link>
-      </header>
+    <main className="grid gap-5 sm:gap-6">
+      <PageHeader title="Recipes">
+        Dinner ideas for {who} (each serves {profile.servings}) from the {data.inventoryCount} item(s) you have on hand.
+      </PageHeader>
 
       <RecipeTabs active="suggestions" favoriteCount={data.favoriteCount} />
 
       {!aiReady && (
-        <section style={{ ...card, borderColor: "#b45309" }}>
-          <p style={{ color: "#fbbf24", fontSize: ".88rem", fontWeight: 600, marginBottom: ".3rem" }}>Recipes need an Anthropic API key</p>
-          <p style={{ color: "#AAAAAD", fontSize: ".85rem" }}>
+        <Callout tone="warn" icon={KeyRound} title="Recipes need an Anthropic API key">
+          <p>
             Create a key at{" "}
-            <a href="https://console.anthropic.com/" target="_blank" rel="noreferrer" style={{ color: "#60a5fa" }}>console.anthropic.com</a>,
+            <a href="https://console.anthropic.com/" target="_blank" rel="noreferrer" className="text-info underline underline-offset-2">console.anthropic.com</a>,
             set <code>ANTHROPIC_API_KEY</code> in <code>.env</code> and restart. Requests are billed to your own account.
             Everything else in Pantry works without it.
           </p>
-        </section>
+        </Callout>
       )}
 
-      <section style={{ display: "grid", gap: ".6rem" }}>
-        <p style={{ color: "#AAAAAD", fontSize: ".85rem" }}>
-          Dinner ideas for {who} (each serves {profile.servings}) from the {data.inventoryCount} item(s) you have on hand.
-          Each batch replaces this list. Favorites and ratings are kept, and shape the next batch.
-        </p>
+      <section className="grid gap-3">
         <GenerateButton enabled={aiReady} />
+        <p className="text-[0.8rem] text-text-3">Each batch replaces this list. Favorites and ratings are kept, and shape the next batch.</p>
       </section>
 
-      <details style={{ ...card, padding: ".8rem 1.1rem" }}>
-        <summary style={{ color: "#EEEEF1", fontSize: ".9rem", fontWeight: 600, cursor: "pointer" }}>
-          Who you cook for: {who}
-          {!data.isSet && <span style={{ color: "#8A8A8E", fontWeight: 400 }}> (default; worth filling in)</span>}
+      <details className="group/profile surface-card">
+        <summary className={`${summaryReset} flex min-h-12 items-center gap-2.5 rounded-2xl px-4 py-2.5 text-[0.92rem] font-medium transition-colors hover:bg-bg-2`}>
+          <ChevronRight className="size-4 shrink-0 text-text-3 transition-transform group-open/profile:rotate-90" />
+          <Users className="size-4 shrink-0 text-text-3" />
+          <span className="min-w-0">
+            Who you cook for: {who}
+            {!data.isSet && <span className="font-normal text-text-3"> (default; worth filling in)</span>}
+          </span>
         </summary>
-        <form action={saveMealProfileAction} style={{ display: "grid", gap: ".6rem", marginTop: ".7rem", maxWidth: 480 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: ".5rem" }}>
+        <form action={saveMealProfileAction} className="grid gap-4 border-t border-line p-4 sm:p-5">
+          <div className="grid grid-cols-3 gap-3">
             {([["adults", "Adults", 1], ["kids", "Kids", 0], ["servings", "Servings", 1]] as const).map(([name, label, min]) => (
-              <label key={name} style={field}>
+              <label key={name} className="field">
                 {label}
-                <input name={name} type="number" min={min} max={40} defaultValue={profile[name]} style={{ ...input, width: "100%" }} />
+                <input name={name} type="number" min={min} max={40} defaultValue={profile[name]} className="field-input font-mono" />
               </label>
             ))}
           </div>
-          {texts.map(([name, label, example]) => (
-            <label key={name} style={field}>
-              {label}
-              <input name={name} maxLength={300} defaultValue={profile[name]} placeholder={`e.g. ${example}`} style={{ ...input, width: "100%" }} />
-            </label>
-          ))}
-          <button style={{ ...btn, justifySelf: "start" }}>Save</button>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {texts.map(([name, label, example]) => (
+              <label key={name} className="field">
+                {label}
+                <input name={name} maxLength={300} defaultValue={profile[name]} placeholder={`e.g. ${example}`} className="field-input" />
+              </label>
+            ))}
+          </div>
+          <button className="btn btn-secondary justify-self-start">Save</button>
         </form>
       </details>
 
-      <section style={{ display: "grid", gap: ".75rem" }}>
-        <h2 style={{ fontSize: ".95rem", fontWeight: 600 }}>Suggestions</h2>
-        {data.suggestions.length === 0 && <p style={{ color: "#8A8A8E", fontSize: ".85rem" }}>Nothing yet.</p>}
+      <section className="grid gap-3">
+        <h2 className="text-base font-semibold tracking-tight">Suggestions</h2>
+        {data.suggestions.length === 0 && <p className="surface-card p-5 text-sm text-text-3">Nothing yet.</p>}
         {data.suggestions.map((r) => <RecipeCard key={r.id} r={r} kids={profile.kids} />)}
       </section>
     </main>
   );
 }
-
-const field: React.CSSProperties = { display: "grid", gap: ".25rem", color: "#AAAAAD", fontSize: ".78rem" };

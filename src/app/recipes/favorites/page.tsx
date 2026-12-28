@@ -1,10 +1,11 @@
-import Link from "next/link";
+import { ChevronRight, History } from "lucide-react";
 import { requireSession } from "@/lib/auth";
 import { readMealProfile } from "@/lib/meal-profile";
 import { withHouseholdScope } from "@/lib/tenant";
 import { RecipeCard, recipeDisplay } from "../RecipeCard";
 import { RecipeTabs } from "../RecipeTabs";
-import { h1, navLink, pageHeader } from "../../ui";
+import { PageHeader } from "../../parts";
+import { summaryReset } from "../../ui";
 
 export const dynamic = "force-dynamic";
 
@@ -41,37 +42,39 @@ export default async function FavoritesPage() {
   );
 
   return (
-    <main style={{ display: "grid", gap: "1.5rem" }}>
-      <header style={pageHeader}>
-        <h1 style={h1}>Recipes</h1>
-        <Link href="/" style={navLink}>← dashboard</Link>
-      </header>
+    <main className="grid gap-5 sm:gap-6">
+      <PageHeader title="Recipes">Your saved recipes, organized by dish type.</PageHeader>
 
       <RecipeTabs active="favorites" favoriteCount={data.favorites.length} />
 
       {data.favorites.length === 0 && (
-        <p style={{ color: "#7A7A7D", fontSize: ".85rem" }}>
+        <p className="surface-card p-5 text-sm text-text-3">
           No favorites yet. Star a suggestion and it lands here, organized by dish type.
         </p>
       )}
 
       {folderNames.map((name) => (
-        <details key={name} open style={{ border: "1px solid #262629", borderRadius: 12, padding: ".8rem 1.1rem", background: "#0d0d0f" }}>
-          <summary style={{ color: "#EEEEF1", fontSize: ".95rem", fontWeight: 700, cursor: "pointer" }}>
-            {name} <span style={{ color: "#7A7A7D", fontWeight: 400, fontSize: ".8rem" }}>({folders.get(name)!.length})</span>
+        <details key={name} open className="group/folder">
+          <summary className={folderSummary}>
+            <ChevronRight className="size-4 shrink-0 text-text-3 transition-transform group-open/folder:rotate-90" />
+            <span className="min-w-0 wrap-anywhere">{name}</span>
+            <span className="badge font-mono tabular-nums">{folders.get(name)!.length}</span>
           </summary>
-          <div style={{ display: "grid", gap: ".75rem", marginTop: ".75rem" }}>
+          <div className="mt-3 grid gap-3">
             {folders.get(name)!.map((r) => <RecipeCard key={r.id} r={r} kids={data.kids} />)}
           </div>
         </details>
       ))}
 
       {data.history.length > 0 && (
-        <details style={{ border: "1px solid #262629", borderRadius: 12, padding: ".8rem 1.1rem", background: "#0d0d0f" }}>
-          <summary style={{ color: "#7A7A7D", fontSize: ".9rem", fontWeight: 600, cursor: "pointer" }}>
-            History: made or rated, not saved ({data.history.length})
+        <details className="group/history border-t border-line pt-4">
+          <summary className={`${folderSummary} text-text-2`}>
+            <ChevronRight className="size-4 shrink-0 text-text-3 transition-transform group-open/history:rotate-90" />
+            <History className="size-4 shrink-0 text-text-3" />
+            <span className="min-w-0">History: made or rated, not saved</span>
+            <span className="badge font-mono tabular-nums">{data.history.length}</span>
           </summary>
-          <div style={{ display: "grid", gap: ".75rem", marginTop: ".75rem" }}>
+          <div className="mt-3 grid gap-3">
             {data.history.map((r) => <RecipeCard key={r.id} r={r} kids={data.kids} />)}
           </div>
         </details>
@@ -79,3 +82,5 @@ export default async function FavoritesPage() {
     </main>
   );
 }
+
+const folderSummary = `${summaryReset} flex min-h-11 items-center gap-2.5 rounded-xl px-2 text-[0.95rem] font-semibold tracking-tight transition-colors hover:bg-bg-2`;

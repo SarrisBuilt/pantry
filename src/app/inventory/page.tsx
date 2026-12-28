@@ -1,9 +1,10 @@
-import Link from "next/link";
+import { ChevronRight, Minus, Plus } from "lucide-react";
 import { requireSession } from "@/lib/auth";
 import { withHouseholdScope } from "@/lib/tenant";
 import { groupByCategory } from "@/lib/categories";
 import { adjustOnHandAction, setOnHandAction } from "../actions";
-import { card, group as groupStyle, h1, h2, input, navLink, pageHeader, row, smallBtn, stepBtn } from "../ui";
+import { Kpi, PageHeader } from "../parts";
+import { summaryReset } from "../ui";
 
 export const dynamic = "force-dynamic";
 
@@ -21,42 +22,46 @@ export default async function Inventory() {
   const zeroTotal = items.filter((i) => i.onHand === 0).length;
 
   return (
-    <main style={{ display: "grid", gap: "1.75rem" }}>
-      <header style={pageHeader}>
-        <h1 style={h1}>Inventory</h1>
-        <Link href="/" style={navLink}>← dashboard</Link>
-      </header>
+    <main className="grid gap-5 sm:gap-6">
+      <PageHeader title="Inventory">What is in the house. An item that reaches zero is marked need.</PageHeader>
 
-      <section style={card}>
-        <h2 style={h2}>
-          On hand ({items.length} items{zeroTotal > 0 ? `, ${zeroTotal} at zero` : ""})
-        </h2>
+      <dl className="grid grid-cols-3 gap-3">
+        <Kpi label="Total items" value={items.length} />
+        <Kpi label="In stock" value={items.length - zeroTotal} tone="text-ok" />
+        <Kpi label="At zero" value={zeroTotal} tone={zeroTotal > 0 ? "text-bad" : undefined} />
+      </dl>
+
+      <section className="grid min-w-0 gap-3">
+        <h2 className="text-base font-semibold tracking-tight">On hand</h2>
         {orderedCats.map((cat) => {
           const group = grouped.get(cat)!;
           const zeroN = group.filter((i) => i.onHand === 0).length;
           return (
-            <details key={cat} style={groupStyle}>
-              <summary style={{ cursor: "pointer", fontSize: ".9rem", fontWeight: 600, padding: ".35rem 0", color: "#EEEEF1" }}>
-                {cat} <span style={{ color: "#7A7A7D", fontWeight: 400 }}>({group.length}{zeroN > 0 ? `, ${zeroN} at zero` : ""})</span>
+            <details key={cat} className="group/aisle surface-card">
+              <summary className={`${summaryReset} flex min-h-12 items-center gap-2.5 rounded-2xl px-3.5 py-2 transition-colors hover:bg-bg-2 sm:px-4`}>
+                <ChevronRight className="size-4 shrink-0 text-text-3 transition-transform group-open/aisle:rotate-90" />
+                <span className="min-w-0 text-[0.95rem] font-medium wrap-anywhere">{cat}</span>
+                <span className="badge font-mono tabular-nums">{group.length}</span>
+                {zeroN > 0 && <span className="badge ml-auto shrink-0 border-warn-line bg-warn-lo text-warn">{zeroN} at zero</span>}
               </summary>
-              <ul style={{ display: "grid", gap: ".4rem", margin: ".2rem 0 .6rem" }}>
+              <ul className="px-3.5 pb-1.5 sm:px-4">
                 {group.map((it) => (
-                  <li key={it.id} style={{ ...row, flexWrap: "wrap" }}>
-                    <span style={{ flex: 1, minWidth: 140, color: it.onHand === 0 ? "#f87171" : "#EEEEF1" }}>
-                      {it.name}
-                      {it.lowStock && (
-                        <span style={{ color: "#f87171", fontSize: ".72rem", marginLeft: ".4rem" }}>● need</span>
-                      )}
+                  <li key={it.id} className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t border-line py-3">
+                    <span className="flex min-w-0 flex-1 basis-full items-center gap-2 sm:basis-0">
+                      <span className={`min-w-0 text-[0.92rem] font-medium wrap-anywhere ${it.onHand === 0 ? "text-bad" : ""}`}>{it.name}</span>
+                      {it.lowStock && <span className="badge shrink-0 border-bad-line bg-bad-lo text-bad">need</span>}
                     </span>
-                    <form action={adjustOnHandAction} style={{ display: "flex", alignItems: "center", gap: ".3rem" }}>
+                    <form action={adjustOnHandAction} className={`stepper ${it.onHand === 0 ? "border-bad-line" : ""}`}>
                       <input type="hidden" name="itemId" value={it.id} />
-                      <button name="delta" value="-1" disabled={it.onHand <= 0} title="used one" aria-label={`one fewer ${it.name}`} style={stepBtn}>−</button>
-                      <span style={{ minWidth: 26, textAlign: "center", fontSize: ".85rem", color: it.onHand === 0 ? "#f87171" : "#EEEEF1" }}>
-                        {it.onHand}
-                      </span>
-                      <button name="delta" value="1" disabled={it.onHand >= 99} title="got one more" aria-label={`one more ${it.name}`} style={stepBtn}>+</button>
+                      <button name="delta" value="-1" disabled={it.onHand <= 0} title="used one" aria-label={`one fewer ${it.name}`}>
+                        <Minus className="size-3.5" />
+                      </button>
+                      <span className={it.onHand === 0 ? "font-semibold text-bad" : ""}>{it.onHand}</span>
+                      <button name="delta" value="1" disabled={it.onHand >= 99} title="got one more" aria-label={`one more ${it.name}`}>
+                        <Plus className="size-3.5" />
+                      </button>
                     </form>
-                    <form action={setOnHandAction} style={{ display: "flex", alignItems: "center", gap: ".3rem" }}>
+                    <form action={setOnHandAction} className="ml-auto flex items-center gap-1.5 sm:ml-0">
                       <input type="hidden" name="itemId" value={it.id} />
                       <input
                         name="onHand"
@@ -64,10 +69,11 @@ export default async function Inventory() {
                         min={0}
                         max={99}
                         defaultValue={it.onHand}
-                        title="set exact count" aria-label={`exact count of ${it.name}`}
-                        style={{ ...input, width: 60, padding: ".3rem .45rem", fontSize: ".82rem" }}
+                        title="set exact count"
+                        aria-label={`exact count of ${it.name}`}
+                        className="field-input min-h-[34px] w-16 px-2 py-1 font-mono"
                       />
-                      <button style={smallBtn}>Set</button>
+                      <button className="btn btn-sm btn-secondary">Set</button>
                     </form>
                   </li>
                 ))}
@@ -75,7 +81,7 @@ export default async function Inventory() {
             </details>
           );
         })}
-        {items.length === 0 && <p style={{ color: "#7A7A7D" }}>No items yet.</p>}
+        {items.length === 0 && <p className="surface-card p-5 text-sm text-text-3">No items yet.</p>}
       </section>
     </main>
   );

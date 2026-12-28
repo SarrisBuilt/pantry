@@ -1,28 +1,30 @@
+import Link from "next/link";
+
 // Tab bar shared by /recipes (suggestions) and /recipes/favorites.
 export function RecipeTabs({ active, favoriteCount }: { active: "suggestions" | "favorites"; favoriteCount: number }) {
   return (
-    <nav style={{ display: "flex", gap: ".4rem", borderBottom: "1px solid #262629", paddingBottom: 0 }}>
-      <Tab href="/recipes" label="Suggestions" active={active === "suggestions"} />
-      <Tab href="/recipes/favorites" label={`Favorites${favoriteCount > 0 ? ` (${favoriteCount})` : ""}`} active={active === "favorites"} />
+    <nav aria-label="Recipes" className="flex gap-1 justify-self-start rounded-xl border border-line bg-bg-2 p-1">
+      <Tab href="/recipes" active={active === "suggestions"}>Suggestions</Tab>
+      <Tab href="/recipes/favorites" active={active === "favorites"}>
+        Favorites
+        {favoriteCount > 0 && (
+          <span className={`rounded-full px-1.5 font-mono text-xs tabular-nums ${active === "favorites" ? "border border-brand-on/40" : "bg-bg-4"}`}>{favoriteCount}</span>
+        )}
+      </Tab>
     </nav>
   );
 }
 
-function Tab({ href, label, active }: { href: string; label: string; active: boolean }) {
+function Tab({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
   return (
-    <a
+    <Link
       href={href}
-      style={{
-        padding: ".45rem .9rem",
-        fontSize: ".85rem",
-        fontWeight: 600,
-        color: active ? "#0A0A0D" : "#AAAAAD",
-        background: active ? "#92E393" : "transparent",
-        borderRadius: "8px 8px 0 0",
-        textDecoration: "none",
-      }}
+      aria-current={active ? "page" : undefined}
+      className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-4 text-sm font-semibold transition-colors ${
+        active ? "bg-brand text-brand-on" : "text-text-2 hover:bg-bg-3 hover:text-text-1"
+      }`}
     >
-      {label}
-    </a>
+      {children}
+    </Link>
   );
 }

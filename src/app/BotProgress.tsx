@@ -1,6 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 
 export type Progress = {
   active: boolean;
@@ -97,36 +98,30 @@ export function BotProgressBar({ progress }: { progress: Progress }) {
     .join(" · ");
 
   return (
-    <div style={{ display: "grid", gap: ".25rem" }}>
-      <div style={{ height: 6, borderRadius: 999, background: "#262629", overflow: "hidden" }}>
+    <div className="grid gap-1.5">
+      <div
+        role="progressbar"
+        aria-label="Progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct ?? undefined}
+        className="h-1.5 overflow-hidden rounded-full bg-bg-4"
+      >
         {pct != null ? (
-          <div
-            style={{
-              height: "100%",
-              width: `${Math.max(pct, 4)}%`,
-              background: "#92E393",
-              borderRadius: 999,
-              transition: "width .6s ease",
-            }}
-          />
+          <div className="h-full rounded-full bg-brand transition-[width] duration-500 ease-out" style={{ width: `${Math.max(pct, 4)}%` }} />
         ) : (
-          <div
-            style={{
-              height: "100%",
-              width: "35%",
-              background: "#b45309",
-              borderRadius: 999,
-              animation: "bot-indeterminate 1.4s ease-in-out infinite",
-            }}
-          />
+          <div className="bot-sweep h-full rounded-full bg-warn" />
         )}
       </div>
-      <p style={{ fontSize: ".75rem", color: "#AAAAAD", margin: 0 }}>
-        {pct != null && <b style={{ color: "#EEEEF1" }}>{pct}% </b>}
+      <p className="text-xs text-text-2 wrap-anywhere">
+        {pct != null && <b className="font-mono font-semibold tabular-nums text-text-1">{pct}% </b>}
         {phaseLine && `${phaseLine} · `}
         {progress.detail || "working…"}
         {progress.startedAt > 0 && (
-          <span style={{ color: "#8A8A8E" }}> · {elapsedLabel(progress.startedAt)}</span>
+          <span className="text-text-3">
+            {" · "}
+            <span className="font-mono tabular-nums">{elapsedLabel(progress.startedAt)}</span>
+          </span>
         )}
       </p>
     </div>
@@ -149,16 +144,7 @@ function CancelButton({ progress }: { progress: Progress }) {
           .then((r) => r.ok || setClicked(false))
           .catch(() => setClicked(false));
       }}
-      style={{
-        flexShrink: 0,
-        background: "transparent",
-        border: "1px solid #7f1d1d",
-        color: cancelling ? "#7A7A7D" : "#f87171",
-        borderRadius: 8,
-        padding: ".25rem .6rem",
-        fontSize: ".75rem",
-        cursor: cancelling ? "default" : "pointer",
-      }}
+      className="btn btn-sm btn-danger shrink-0"
     >
       {cancelling ? "Cancelling…" : "Cancel"}
     </button>
@@ -182,32 +168,14 @@ export function GlobalBotStatus() {
   if (!progress?.active) return null;
 
   return (
-    <div
-      style={{
-        position: "fixed",
-        bottom: 16,
-        left: "50%",
-        transform: "translateX(-50%)",
-        width: "min(560px, calc(100vw - 2rem))",
-        background: "#161618",
-        border: "1px solid #333",
-        borderRadius: 12,
-        padding: ".7rem .9rem",
-        boxShadow: "0 8px 30px rgba(0,0,0,.5)",
-        zIndex: 50,
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: ".6rem", marginBottom: ".35rem" }}>
-        <p style={{ margin: 0, fontSize: ".8rem", fontWeight: 700, color: "#EEEEF1", flex: 1 }}>
+    <div className="bot-pill glass-pop fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 z-50 w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 rounded-2xl border border-line-strong px-4 py-3 shadow-[var(--hi),var(--shadow-md)] md:bottom-5">
+      <div className="mb-2 flex items-center gap-2.5">
+        <Loader2 className="size-4 shrink-0 animate-spin text-brand" />
+        <p className="min-w-0 flex-1 text-sm font-semibold">
           {progress.cancelRequested
             ? `Stopping ${(KIND_LABEL[progress.kind ?? ""] ?? "the run").toLowerCase()} after this item`
             : `${KIND_LABEL[progress.kind ?? ""] ?? "Browser"} running`}
-          {!progress.cancelRequested && (
-            <span style={{ color: "#7A7A7D", fontWeight: 400 }}>
-              {" "}
-              (one run at a time)
-            </span>
-          )}
+          {!progress.cancelRequested && <span className="hidden font-normal text-text-3 sm:inline"> (one run at a time)</span>}
         </p>
         <CancelButton progress={progress} />
       </div>

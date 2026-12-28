@@ -1,8 +1,9 @@
 import { redirect } from "next/navigation";
+import { AlertTriangle } from "lucide-react";
 import { authConfigError, createSession, getSession, verifyCredentials } from "@/lib/auth";
 import { clientIp, loginLockRemaining, recordLoginAttempt, recordLoginSuccess } from "@/lib/login-rate-limit";
 import { DEFAULT_HOUSEHOLD_ID, withHouseholdScope } from "@/lib/tenant";
-import { h1, input, primaryBtn } from "../ui";
+import { PantryMark } from "../parts";
 
 export const dynamic = "force-dynamic";
 
@@ -43,36 +44,28 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   if (await getSession()) redirect("/");
 
   return (
-    <main style={{ maxWidth: 360, margin: "12vh auto", display: "grid", gap: "1rem" }}>
-      <h1 style={{ ...h1, fontSize: "1.25rem" }}>Pantry</h1>
+    <main className="glass-pop w-full max-w-[380px] rounded-2xl border border-line-strong p-6 shadow-[var(--hi),var(--shadow-md)] sm:p-8">
+      <div className="mb-6 grid justify-items-center gap-1 text-center">
+        <PantryMark size={48} />
+        <h1 className="mt-3 text-xl font-semibold tracking-tight">Pantry</h1>
+        <p className="text-sm text-text-2">Household grocery &amp; cart planner</p>
+      </div>
       {error && (
-        <p role="alert" style={{ color: "#f87171", fontSize: ".85rem" }}>
+        <p role="alert" className="mb-4 flex gap-2 rounded-lg border border-bad-line bg-bad-lo px-3 py-2.5 text-[0.84rem] text-bad">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           {ERRORS[error] ?? "Wrong username or password."}
         </p>
       )}
-      <form action={loginAction} style={{ display: "grid", gap: ".6rem" }}>
-        <input
-          name="username"
-          type="text"
-          placeholder="Username"
-          aria-label="Username"
-          autoFocus
-          required
-          autoComplete="username"
-          style={input}
-        />
-        <input
-          name="password"
-          type="password"
-          placeholder="Password"
-          aria-label="Password"
-          required
-          autoComplete="current-password"
-          style={input}
-        />
-        <button style={primaryBtn}>
-          Sign in
-        </button>
+      <form action={loginAction} className="grid gap-4">
+        <label className="field">
+          Username
+          <input name="username" type="text" autoFocus required autoComplete="username" className="field-input" />
+        </label>
+        <label className="field">
+          Password
+          <input name="password" type="password" required autoComplete="current-password" className="field-input" />
+        </label>
+        <button className="btn btn-primary mt-1 w-full">Sign in</button>
       </form>
     </main>
   );

@@ -1,8 +1,9 @@
 "use client";
 import { useActionState, useRef, useState } from "react";
+import { ChevronRight, Plus, Trash2 } from "lucide-react";
 import { addStoreAction, deleteStoreAction, setStoreEnabledAction, updateStoreAction, type StoreActionResult } from "./actions";
 import { submitKeeping } from "../submitKeeping";
-import { btn, card, input, okColor, primaryBtn, smallBtn } from "../ui";
+import { okText, summaryReset } from "../ui";
 
 export type StoreRow = {
   id: number;
@@ -33,9 +34,13 @@ const COMMON_STORES: [label: string, slug: string][] = [
 
 const money = (cents: number) => (cents / 100).toFixed(2);
 
+/** "$10", "$3.99" */
+const short = (cents: number) => `$${cents % 100 === 0 ? cents / 100 : money(cents)}`;
+const percent = (fraction: number) => +(fraction * 100).toFixed(4);
+
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label style={{ display: "grid", gap: ".25rem", color: "#AAAAAD", fontSize: ".78rem", minWidth: 0, alignContent: "end" }}>
+    <label className="field">
       {label}
       {children}
     </label>
@@ -43,12 +48,11 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function StoreFields({ store, slugLocked = false }: { store?: StoreRow; slugLocked?: boolean }) {
-  const wide = { ...input, width: "100%" };
-  const amount = { type: "number", min: 0, step: "0.01", inputMode: "decimal", style: wide } as const;
+  const amount = { type: "number", min: 0, step: "0.01", inputMode: "decimal", className: "field-input font-mono" } as const;
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: ".6rem" }}>
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
       <Field label="Store name">
-        <input name="label" required maxLength={60} defaultValue={store?.label} placeholder="Aldi" style={wide} />
+        <input name="label" required maxLength={60} defaultValue={store?.label} placeholder="Aldi" className="field-input" />
       </Field>
       <Field label={slugLocked ? "Instacart slug (in use, fixed)" : "Instacart slug"}>
         <input
@@ -62,12 +66,12 @@ function StoreFields({ store, slugLocked = false }: { store?: StoreRow; slugLock
           title={slugLocked ? "Saved products or past carts use this slug, so it cannot change." : undefined}
           defaultValue={store?.slug}
           placeholder="aldi"
-          style={{ ...wide, ...(slugLocked ? { color: "#8A8A8E" } : {}) }}
+          className="field-input font-mono"
         />
       </Field>
       <Field label="Delivery fee ($)"><input name="deliveryFee" required {...amount} defaultValue={money(store?.deliveryFeeCents ?? 399)} /></Field>
       <Field label="Service fee (%)">
-        <input name="serviceFeePct" required {...amount} max={100} defaultValue={+((store?.serviceFeePct ?? 0.05) * 100).toFixed(4)} />
+        <input name="serviceFeePct" required {...amount} max={100} defaultValue={percent(store?.serviceFeePct ?? 0.05)} />
       </Field>
       <Field label="Service fee minimum ($)"><input name="serviceFeeMin" required {...amount} defaultValue={money(store?.serviceFeeMinCents ?? 0)} /></Field>
       <Field label="Free delivery over ($)">
@@ -79,7 +83,7 @@ function StoreFields({ store, slugLocked = false }: { store?: StoreRow; slugLock
 }
 
 function Result({ state }: { state: StoreActionResult | null }) {
-  return state && <p role="status" style={{ fontSize: ".8rem", color: okColor(state.ok), margin: 0 }}>{state.message}</p>;
+  return state && <p role="status" className={`text-[0.8rem] ${okText(state.ok)}`}>{state.message}</p>;
 }
 
 export function AddStoreForm() {
@@ -92,20 +96,19 @@ export function AddStoreForm() {
     (form.elements.namedItem("slug") as HTMLInputElement).value = slug;
   };
   return (
-    <div style={{ display: "grid", gap: ".7rem" }}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: ".4rem", alignItems: "center" }}>
-        <span style={{ color: "#8A8A8E", fontSize: ".78rem" }}>Fill in:</span>
+    <div className="grid gap-4">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-[0.8rem] text-text-3">Fill in:</span>
         {COMMON_STORES.map(([label, slug]) => (
-          <button key={slug} type="button" onClick={() => fill(label, slug)} style={{ ...smallBtn, borderRadius: 999 }}>{label}</button>
+          <button key={slug} type="button" onClick={() => fill(label, slug)} className="btn btn-sm btn-secondary rounded-full font-medium">{label}</button>
         ))}
       </div>
-      <form
-        ref={formRef}
-        onSubmit={submitKeeping(action)}
-        style={{ display: "grid", gap: ".7rem" }}
-      >
+      <form ref={formRef} onSubmit={submitKeeping(action)} className="grid gap-4">
         <StoreFields key={state?.ok ? state.message : "new"} />
-        <button disabled={pending} style={{ ...primaryBtn, justifySelf: "start" }}>{pending ? "Adding…" : "Add store"}</button>
+        <button disabled={pending} className="btn btn-primary justify-self-start">
+          <Plus className="size-4" />
+          {pending ? "Adding…" : "Add store"}
+        </button>
       </form>
       <Result state={state} />
     </div>
@@ -118,21 +121,30 @@ export function StoreCard({ store }: { store: StoreRow }) {
   const [deleted, remove, deleting] = useActionState<StoreActionResult | null, FormData>(deleteStoreAction, null);
   const [confirming, setConfirming] = useState(false);
   return (
-    <details style={{ ...card, padding: ".7rem 1rem", opacity: store.enabled ? 1 : 0.75 }}>
-      <summary style={{ cursor: "pointer", fontSize: ".9rem", fontWeight: 600, overflowWrap: "anywhere" }}>
-        {store.label} <span style={{ color: "#8A8A8E", fontWeight: 400 }}>· {store.slug}{store.enabled ? "" : " · disabled"}</span>
+    <details className="group/store surface-card">
+      <summary className={`${summaryReset} flex min-h-14 items-center gap-2.5 rounded-2xl px-3.5 py-2.5 transition-colors hover:bg-bg-2 sm:px-4`}>
+        <ChevronRight className="size-4 shrink-0 text-text-3 transition-transform group-open/store:rotate-90" />
+        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${store.enabled ? "bg-ok" : "border border-text-3"}`} />
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className={`text-[0.95rem] font-medium wrap-anywhere ${store.enabled ? "" : "text-text-2"}`}>{store.label}</span>
+          <span className="badge font-mono font-normal wrap-anywhere">{store.slug}</span>
+          {!store.enabled && <span className="badge text-text-3">disabled</span>}
+          <span className="basis-full text-xs tabular-nums text-text-3 sm:ml-auto sm:basis-auto">
+            {short(store.deliveryFeeCents)} del · {percent(store.serviceFeePct)}% svc · {short(store.minOrderCents)} min
+          </span>
+        </span>
       </summary>
-      <div style={{ display: "grid", gap: ".7rem", marginTop: ".7rem" }}>
-        <form onSubmit={submitKeeping(save)} style={{ display: "grid", gap: ".7rem" }}>
+      <div className="grid gap-4 border-t border-line p-4 sm:p-5">
+        <form onSubmit={submitKeeping(save)} className="grid gap-4">
           <input type="hidden" name="storeId" value={store.id} />
           <StoreFields store={store} slugLocked={store.uses > 0} />
-          <button disabled={saving} style={{ ...btn, justifySelf: "start" }}>{saving ? "Saving…" : "Save"}</button>
+          <button disabled={saving} className="btn btn-secondary justify-self-start">{saving ? "Saving…" : "Save"}</button>
         </form>
         <Result state={saved} />
-        <div style={{ display: "flex", gap: ".5rem", flexWrap: "wrap", alignItems: "center" }}>
+        <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
           <form action={toggle}>
             <input type="hidden" name="storeId" value={store.id} />
-            <button name="enabled" value={store.enabled ? "0" : "1"} disabled={toggling} style={smallBtn}>
+            <button name="enabled" value={store.enabled ? "0" : "1"} disabled={toggling} className="btn btn-sm btn-secondary">
               {store.enabled ? "Disable" : "Enable"}
             </button>
           </form>
@@ -140,13 +152,16 @@ export function StoreCard({ store }: { store: StoreRow }) {
             confirming ? (
               <form action={remove}>
                 <input type="hidden" name="storeId" value={store.id} />
-                <button disabled={deleting} style={{ ...smallBtn, background: "#7f1d1d" }}>Yes, delete {store.label}</button>
+                <button disabled={deleting} className="btn btn-sm btn-danger bg-bad-lo">
+                  <Trash2 className="size-3.5" />
+                  Yes, delete {store.label}
+                </button>
               </form>
             ) : (
-              <button type="button" onClick={() => setConfirming(true)} style={{ ...smallBtn, background: "transparent", color: "#f87171" }}>Delete</button>
+              <button type="button" onClick={() => setConfirming(true)} className="btn btn-sm btn-danger">Delete</button>
             )
           ) : (
-            <span style={{ color: "#8A8A8E", fontSize: ".75rem" }}>In use by saved products or past carts: disable it rather than delete it.</span>
+            <span className="min-w-0 flex-1 text-xs text-text-3">In use by saved products or past carts: disable it rather than delete it.</span>
           )}
         </div>
         <Result state={toggled} />

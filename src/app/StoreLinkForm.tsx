@@ -2,7 +2,7 @@
 import { useActionState } from "react";
 import { saveMappingAction, type AddItemResult } from "./actions";
 import { submitKeeping } from "./submitKeeping";
-import { input, okColor, smallBtn } from "./ui";
+import { okText } from "./ui";
 
 // One item's product link at one store. Blank removes the link.
 export function StoreLinkForm({
@@ -18,10 +18,10 @@ export function StoreLinkForm({
 }) {
   const [state, action, pending] = useActionState<AddItemResult | null, FormData>(saveMappingAction, null);
   return (
-    <form onSubmit={submitKeeping(action)} style={{ display: "flex", gap: ".4rem", alignItems: "center", flexWrap: "wrap" }}>
+    <form onSubmit={submitKeeping(action)} className="flex flex-wrap items-center gap-2">
       <input type="hidden" name="itemId" value={itemId} />
       <input type="hidden" name="storeId" value={store.id} />
-      <span style={{ width: 90, fontSize: ".78rem", color: externalRef ? "#EEEEF1" : "#7A7A7D", overflowWrap: "anywhere" }}>{store.label}</span>
+      <span className={`basis-full text-[0.8rem] font-medium wrap-anywhere sm:basis-24 ${externalRef ? "text-text-1" : "text-text-3"}`}>{store.label}</span>
       <input
         // Remount when the saved link changes, so the box shows what was stored.
         key={externalRef}
@@ -29,11 +29,11 @@ export function StoreLinkForm({
         defaultValue={externalRef}
         placeholder="Instacart product link"
         aria-label={`${store.label} product link`}
-        style={{ ...input, flex: 1, minWidth: 140, fontSize: ".78rem" }}
+        className="field-input min-w-[140px] flex-1 text-[0.8rem] pointer-coarse:text-base"
       />
-      <button disabled={pending} style={smallBtn}>{pending ? "Saving…" : "Save"}</button>
+      <button disabled={pending} className="btn btn-sm btn-secondary">{pending ? "Saving…" : "Save"}</button>
       {children}
-      {state && <span role="status" style={{ flexBasis: "100%", fontSize: ".75rem", color: okColor(state.ok) }}>{state.message}</span>}
+      {state && <span role="status" className={`basis-full text-xs ${okText(state.ok)}`}>{state.message}</span>}
     </form>
   );
 }
