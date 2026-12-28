@@ -4,7 +4,12 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Self-hosted grocery list, inventory and recipe app that fills your Instacart carts for you to review.",
+  "description": "Self-hosted grocery list, pantry tracker, fill-only Instacart cart builder, and optional provider-agnostic AI dinner recipes.",
+  "homepage": "https://pantry.sarrisbuilt.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SarrisBuilt/pantry.git"
+  },
   "engines": {
     "node": ">=24"
   },

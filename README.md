@@ -2,6 +2,7 @@
 
 **Self-hosted grocery list, pantry tracker, and fill-only Instacart cart builder. Skip the Sunday store-hopping.**
 
+[![Live Site](https://img.shields.io/badge/Site-pantry.sarrisbuilt.com-92E393)](https://pantry.sarrisbuilt.com)
 [![Node >= 24](https://img.shields.io/badge/Node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![Fill-Only Carts](https://img.shields.io/badge/Instacart-fill--only-92E393)](#privacy-safety--security)
 [![Docker Ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#quickstart)
@@ -154,7 +155,7 @@ TRUST_PROXY=xff          # use "cloudflare" behind Cloudflare / Cloudflare Tunne
 
 An `https://` `APP_URL` automatically enables `__Host-pantry_session` `Secure` cookies, HSTS, and server-action origin validation. With Docker, rebuild after changing `APP_URL` (`docker compose up -d --build`).
 
-**Install like a native app:** Open Pantry on your phone and tap **Add to Home screen** in your browser menu.
+**Install like a native app:** Includes dark and light themes out of the box. Open Pantry on your phone and tap **Add to Home screen** in your browser menu.
 
 ---
 
@@ -214,7 +215,7 @@ git pull && docker compose up -d --build
 ## Development & Tests
 
 ```bash
-# 125+ unit, provider-adapter, real-Chromium navigation-guard, and multi-process lock tests (no DB or API key, $0)
+# 124 unit, provider-adapter, real-Chromium navigation-guard, and multi-process lock tests (no DB or API key, $0)
 npm test
 
 # Lint and production build
