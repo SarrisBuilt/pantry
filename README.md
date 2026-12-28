@@ -7,7 +7,7 @@
 [![Docker Ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#quickstart)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Keep one household grocery list, track what is actually in your kitchen, compare live prices across your Instacart stores, and fill your carts in one tap without handing your data to a third-party app server. **Pantry** runs on your own machine with PostgreSQL row-level security, drives your own logged-in local Chromium session strictly **fill-only** (it never opens checkout or places an order), and adds optional BYOK Anthropic AI for dinner recipes and cross-store product matching for pennies per run.
+Keep one household grocery list, track what is actually in your kitchen, compare live prices across your Instacart stores, and fill your carts in one tap without handing your data to a third-party app server. **Pantry** runs on your own machine with PostgreSQL row-level security, drives your own logged-in local Chromium session strictly **fill-only** (it never opens checkout or places an order), and supports **optional provider-agnostic BYOK AI** (Anthropic, OpenAI, Google Gemini, OpenRouter, or free local models via Ollama / LM Studio) with zero vendor AI SDKs.
 
 ![Pantry mobile interface: multi-store grocery list with live prices, fee-aware smart cart planner, and inventory-driven AI dinner recipes](docs/images/ui-strip.jpg)
 
@@ -15,7 +15,7 @@ Keep one household grocery list, track what is actually in your kitchen, compare
 
 ## Why Pantry
 
-- **Paste one link, match every store:** Drop in a single Instacart product link and Pantry automatically checks for the exact same product ID at your other stores. With an optional Anthropic API key, it also searches store-brand equivalents, compares package sizes within 15%, auto-links close matches, and flags size mismatches for one-tap review.
+- **Paste one link, match every store:** Drop in a single Instacart product link and Pantry automatically checks for the exact same product ID at your other stores with no AI needed. Plug in any optional AI provider and it also searches store-brand equivalents, compares package sizes within 15%, auto-links close matches, and flags size mismatches for one-tap review.
 - **Any Instacart store at your address:** Add up to 12 stores using their Instacart retailer slugs (Aldi, Costco, Kroger, Target, Publix, Sprouts, Safeway, Wegmans, H-E-B, or anything Instacart delivers to you) along with each store's delivery fee, service fee, free-delivery threshold, and order minimum.
 - **Fee-aware smart cart planner + parallel cart filling:** Scouts fresh prices and stock across your saved links, runs a subset-enumeration heuristic to estimate a low-total store split including fees, lets you review the plan first, fills every planned cart in parallel tabs, and checks each cart back against the plan.
 - **One-click single-store fills:** Routes each needed item to its favorite store or cheapest in-stock store, consolidates small under-5-item stores automatically, and fills one store's cart on demand.
@@ -48,7 +48,7 @@ docker compose build app
 docker compose run --rm --no-deps app node scripts/set-password.mjs
 ```
 
-Fill in `AUTH_USERNAME`, `AUTH_PASSWORD_HASH`, `AUTH_SECRET`, `POSTGRES_PASSWORD`, and `APP_DB_PASSWORD` in `.env` (plus `ANTHROPIC_API_KEY` if you want AI recipes and close-match store search), then start the stack:
+Fill in `AUTH_USERNAME`, `AUTH_PASSWORD_HASH`, `AUTH_SECRET`, `POSTGRES_PASSWORD`, and `APP_DB_PASSWORD` in `.env` (plus an optional AI provider key or local `AI_BASE_URL` if you want AI recipes and close-match store search), then start the stack:
 
 ```bash
 docker compose up -d
@@ -98,20 +98,28 @@ npm run instacart:login
 
 ---
 
-## What It Costs (BYOK, Optional)
+## Optional AI (Provider-Agnostic BYOK or Local)
 
-Everything core (grocery list, inventory, cadences, exact-ID cross-store linking, price scouting, smart cart planning, and parallel cart filling) runs for **$0 with no API key**.
+Everything core (grocery list, pantry inventory, restock cadences, exact-ID cross-store linking, price scouting, smart cart planning, and parallel cart filling) runs for **$0 with no AI configured**.
 
-If you add an `ANTHROPIC_API_KEY` from [console.anthropic.com](https://console.anthropic.com/), you pay Anthropic directly under your own key. Estimates as of **2026-12-28** in USD from Anthropic's standard API pricing (`$3/$15` per 1M input/output tokens for Sonnet 4.6, `$1/$5` for Haiku 4.5):
+AI is only used in **two optional places**:
+1. **Dinner recipes** (`/recipes`): generates 4 structured dinner recipes from what is on hand.
+2. **Cross-store close-match search** ("Find at other stores"): strips store brands into a search query, auto-names pasted links, and picks the closest match when another store does not carry the exact same product ID.
 
-| Action | Default Model | Estimated Cost |
-|---|---|---|
-| Core grocery, inventory, price scout, exact-ID match, cart fills | *(none required)* | **$0** |
-| Generate 4 dinner recipes from inventory | `claude-sonnet-4-6` | ~$0.03 to $0.04 |
-| AI close-match search across stores (per pasted item) | `claude-haiku-4-5` | ~$0.002 (under $0.01) |
+Pantry talks directly to whichever provider you choose using Node 24's built-in `fetch` (zero vendor AI SDKs). Fill in **one** choice in `.env` (if you set more than one, set `AI_PROVIDER` to choose which to bill):
 
-- Set a monthly spend limit in your Anthropic Console to cap usage.
-- You can override either model with `RECIPE_MODEL` or `MATCHER_MODEL` in `.env`.
+| Provider | `.env` setting | Default recipe / matcher model | Billing |
+|---|---|---|---|
+| **None (core only)** | *(leave AI section blank)* | *(none)* | **$0** |
+| **Local / OpenAI-compatible** (Ollama, LM Studio, OpenRouter, Groq, vLLM) | `AI_BASE_URL` + `AI_MODEL` (or `AI_RECIPE_MODEL`) | *(you set the model)* | **$0 local** (or server rates) |
+| **Google Gemini** | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` | Direct Google AI API rates |
+| **OpenAI** | `OPENAI_API_KEY` | `gpt-6-luna` | Direct OpenAI API rates |
+| **Anthropic** | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` / `claude-haiku-4-5` | Direct Anthropic API rates |
+
+- Override models per task with `AI_MODEL` (both), `AI_RECIPE_MODEL`, or `AI_MATCHER_MODEL`.
+- For `AI_BASE_URL`, include the API prefix (usually `/v1`, e.g. `http://127.0.0.1:11434/v1` for local Ollama or `https://openrouter.ai/api/v1` for OpenRouter). With Docker, `127.0.0.1` is inside the container, so use your host's LAN IP.
+- `AI_OUTPUT_MODE` (for `AI_BASE_URL` only) defaults to `auto` (`json_schema` first, falling back once to `json_object` if unsupported); you can also set `json_schema`, `json_object`, or `prompt`.
+- Always set a monthly spend cap in your cloud provider's billing console.
 
 ---
 
@@ -177,8 +185,10 @@ Real environment variables always override `.env`.
 | `APP_DB_PASSWORD` | *(required)* | Password for restricted `app_user` (12 to 128 URL-safe chars). |
 | `APP_DATABASE_URL` | *(local Node)* | Runtime `app_user` connection string (Docker sets this automatically). |
 | `HOUSEHOLD_ID`, `SEED_HOUSEHOLD_NAME`, `SEED_OWNER_EMAIL` | `1`, `My Household`, `owner@example.com` | Single household seeded once on first init. |
-| `ANTHROPIC_API_KEY` | *(empty)* | Optional BYOK Anthropic key for recipes and AI cross-store matching. |
-| `RECIPE_MODEL`, `MATCHER_MODEL` | `claude-sonnet-4-6`, `claude-haiku-4-5` | Optional Anthropic model overrides. |
+| `AI_PROVIDER` | *(auto)* | Optional: `anthropic`, `openai`, `gemini`, or `openai-compatible` (required if multiple keys/URLs are set). |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | *(empty)* | Set one cloud provider key to enable optional AI recipes and close-match search. |
+| `AI_BASE_URL`, `AI_API_KEY`, `AI_OUTPUT_MODE` | *(empty)*, *(empty)*, `auto` | OpenAI-compatible endpoint (e.g. `http://127.0.0.1:11434/v1` for Ollama) + optional key + output mode (`auto`, `json_schema`, `json_object`, `prompt`). |
+| `AI_MODEL`, `AI_RECIPE_MODEL`, `AI_MATCHER_MODEL` | *(provider default)* | Optional model overrides (`AI_MODEL` or `AI_RECIPE_MODEL` required with `AI_BASE_URL`). |
 | `CRON_SECRET` | *(empty)* | Enables `POST /api/cron/scout` (`x-cron-secret` header) for overnight price refreshes. |
 | `DATA_DIR` | `./data` | Storage folder for Instacart browser profile, lock, and optional diag screenshots. |
 | `INSTACART_HEADLESS`, `INSTACART_DIAG` | `true`, `0` | Show browser locally (`false`) or save failure screenshots (`1`). |
@@ -204,7 +214,7 @@ git pull && docker compose up -d --build
 ## Development & Tests
 
 ```bash
-# 94 unit, real-Chromium navigation-guard, and multi-process lock tests (no DB or API key, $0)
+# 125+ unit, provider-adapter, real-Chromium navigation-guard, and multi-process lock tests (no DB or API key, $0)
 npm test
 
 # Lint and production build
@@ -216,9 +226,9 @@ npm run test:rls
 
 - `src/lib/instacart-bot.mjs` + `src/lib/navigation-guard.mjs` hold the fill-only Playwright engine and pre-request redirect/popup guards.
 - `src/lib/optimizer.ts` holds the fee-aware subset-enumeration cart planner (heuristic, up to 12 enabled stores; items are assigned greedily per subset, so the plan is always shown for review first).
-- `src/lib/recipes.ts` + `src/lib/meal-profile.ts` hold the BYOK recipe generator and household profile prompts.
+- `src/lib/ai.ts`, `src/lib/recipes.ts`, and `src/lib/meal-profile.ts` hold the zero-SDK provider-agnostic AI client and household recipe prompts.
 - `prisma/rls.sql` + `scripts/init-db.mjs` enforce strict dual-role tenant isolation.
 
 ## License
 
-[MIT](LICENSE). Not affiliated with or endorsed by Instacart or Anthropic.
+[MIT](LICENSE). Not affiliated with or endorsed by Instacart, Anthropic, OpenAI, or Google.

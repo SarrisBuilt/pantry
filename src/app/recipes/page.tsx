@@ -1,5 +1,5 @@
-import { ChevronRight, KeyRound, Users } from "lucide-react";
-import { isAiConfigured } from "@/lib/ai-config";
+import { ChevronRight, KeyRound, TriangleAlert, Users } from "lucide-react";
+import { getAiStatus } from "@/lib/ai";
 import { requireSession } from "@/lib/auth";
 import { describeHousehold, readMealProfile } from "@/lib/meal-profile";
 import { withHouseholdScope } from "@/lib/tenant";
@@ -29,7 +29,7 @@ export default async function RecipesPage() {
   });
   const { profile } = data;
   const who = describeHousehold(profile);
-  const aiReady = isAiConfigured();
+  const aiStatus = getAiStatus();
 
   const texts: [name: "kidAges" | "allergies" | "dietaryNotes" | "dislikes" | "likes" | "adultPreferences", label: string, example: string][] = [
     ["allergies", "Allergies (never used)", "peanuts, shellfish"],
@@ -48,19 +48,26 @@ export default async function RecipesPage() {
 
       <RecipeTabs active="suggestions" favoriteCount={data.favoriteCount} />
 
-      {!aiReady && (
-        <Callout tone="warn" icon={KeyRound} title="Recipes need an Anthropic API key">
+      {aiStatus.state === "disabled" && (
+        <Callout tone="warn" icon={KeyRound} title="Recipes need an AI provider">
           <p>
-            Create a key at{" "}
-            <a href="https://console.anthropic.com/" target="_blank" rel="noreferrer" className="text-info underline underline-offset-2">console.anthropic.com</a>,
-            set <code>ANTHROPIC_API_KEY</code> in <code>.env</code> and restart. Requests are billed to your own account.
-            Everything else in Pantry works without it.
+            Set <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code> or <code>GEMINI_API_KEY</code> in <code>.env</code>,
+            or point <code>AI_BASE_URL</code> at a local OpenAI-compatible server such as Ollama, then restart. With a key,
+            requests are billed to your own account. Everything else in Pantry works without it.
           </p>
+        </Callout>
+      )}
+      {aiStatus.state === "invalid" && (
+        <Callout tone="warn" icon={TriangleAlert} title="The AI settings need a fix">
+          <p>{aiStatus.error} Then restart. Everything else in Pantry keeps working.</p>
         </Callout>
       )}
 
       <section className="grid gap-3">
-        <GenerateButton enabled={aiReady} />
+        <GenerateButton enabled={aiStatus.state === "ready"} />
+        {aiStatus.state === "ready" && (
+          <p className="text-[0.8rem] text-text-3 wrap-anywhere">Using {aiStatus.label} ({aiStatus.recipeModel})</p>
+        )}
         <p className="text-[0.8rem] text-text-3">Each batch replaces this list. Favorites and ratings are kept, and shape the next batch.</p>
       </section>
 

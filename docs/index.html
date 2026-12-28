@@ -218,7 +218,7 @@
         </article>
         <article class="cell cell-last">
           <h3>Inventory-driven AI dinner recipes</h3>
-          <p>Four structured dinners built from what is on hand and tailored to your household size, kids, allergies, and likes. Save favorites in dish-type folders, and rate each one to shape the next batch. Optional, with your own Anthropic key.</p>
+          <p>Four structured dinners built from what is on hand and tailored to your household size, kids, allergies, and likes. Save favorites in dish-type folders, and rate each one to shape the next batch. Optional, with any AI provider or a local model.</p>
         </article>
       </div>
       <p class="footnote">Pantry is strictly fill-only. It never opens checkout, submits payment or SMS codes, or places an order.</p>
@@ -227,29 +227,32 @@
 
   <section class="section" id="pricing" aria-labelledby="pricing-title">
     <div class="wrap">
-      <p class="kicker">ZERO SUBSCRIPTION · OPTIONAL BYOK</p>
-      <h2 class="title" id="pricing-title">$0 TO RUN. PENNIES IF YOU ADD AI.</h2>
-      <p class="intro">Everything core runs free with no API key. Add an optional Anthropic key to unlock AI dinner recipes and close-match store search, billed directly to your account. Estimates as of 2026-12-28 from Anthropic's standard API pricing:</p>
+      <p class="kicker">ZERO SUBSCRIPTION · BRING ANY AI (OR NONE)</p>
+      <h2 class="title" id="pricing-title">$0 CORE. BRING ANY AI PROVIDER.</h2>
+      <p class="intro">Your grocery list, inventory, price scouting, exact-ID cross-store linking, smart cart planner, and parallel cart fills need <strong>no AI at all ($0)</strong>. AI is optional and powers only two features: <strong>dinner recipes</strong> and <strong>store-brand close-match search</strong>. Plug in Anthropic, OpenAI, Google Gemini, OpenRouter, or a free local model via Ollama or LM Studio.</p>
 
       <div class="pricing-grid">
         <div>
           <!-- Explicit roles keep table semantics when rows become grids on small screens. -->
           <table class="prices" role="table" aria-labelledby="pricing-title">
             <thead class="vh" role="rowgroup">
-              <tr role="row"><th role="columnheader" scope="col">Action</th><th role="columnheader" scope="col">Default model</th><th role="columnheader" scope="col">Estimated cost</th></tr>
+              <tr role="row"><th role="columnheader" scope="col">Provider</th><th role="columnheader" scope="col">Default model</th><th role="columnheader" scope="col">Billing</th></tr>
             </thead>
             <tbody role="rowgroup">
-              <tr role="row"><th role="rowheader" scope="row">Grocery list, inventory, price scout, exact-ID match, cart fills</th><td role="cell" class="unit">No API key needed</td><td role="cell" class="cost">$0</td></tr>
-              <tr role="row"><th role="rowheader" scope="row">Generate 4 dinner recipes</th><td role="cell" class="unit">claude-sonnet-4-6</td><td role="cell" class="cost">~$0.03 to $0.04</td></tr>
-              <tr role="row"><th role="rowheader" scope="row">AI close-match search per item</th><td role="cell" class="unit">claude-haiku-4-5</td><td role="cell" class="cost">&lt; $0.01</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Core app (no AI)</th><td role="cell" class="unit">No key needed</td><td role="cell" class="cost">$0</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Ollama / LM Studio (local)</th><td role="cell" class="unit">Any local model</td><td role="cell" class="cost">$0 local</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Google Gemini</th><td role="cell" class="unit">gemini-3.5-flash-lite</td><td role="cell" class="cost">Direct API rates</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">OpenAI</th><td role="cell" class="unit">gpt-6-luna</td><td role="cell" class="cost">Direct API rates</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Anthropic</th><td role="cell" class="unit">claude-sonnet-4-6 / haiku-4-5</td><td role="cell" class="cost">Direct API rates</td></tr>
             </tbody>
           </table>
-          <p class="footnote">Override either model with <code>RECIPE_MODEL</code> or <code>MATCHER_MODEL</code> in <code>.env</code>.</p>
+          <p class="footnote">Zero vendor AI SDKs. Override models per task with <code>AI_MODEL</code>, <code>AI_RECIPE_MODEL</code>, or <code>AI_MATCHER_MODEL</code> in <code>.env</code>.</p>
         </div>
         <aside class="cap" aria-labelledby="cap-title">
-          <h3 id="cap-title">Runs completely without an AI key</h3>
-          <p>Leave <code>ANTHROPIC_API_KEY</code> blank and your grocery list, inventory, exact-ID cross-store linking, price scouting, smart cart planning, and parallel cart fills all work at $0.</p>
-          <p class="caveat">Set a monthly spend cap in the Anthropic Console if you enable AI features.</p>
+          <h3 id="cap-title">Where AI runs (and where it does not)</h3>
+          <p><strong>No AI needed:</strong> grocery list, on-hand inventory, restock cadences, exact product-ID matching across stores, price scouting, smart cart planning, and parallel cart fills.</p>
+          <p><strong>Optional AI (2 spots):</strong> generating 4 dinner recipes from inventory, and finding store-brand equivalents when another store does not share an exact product ID.</p>
+          <p class="caveat">Leave the AI section blank to run at $0, point <code>AI_BASE_URL</code> at local Ollama, or set a spend cap in your cloud provider's billing console.</p>
         </aside>
       </div>
     </div>
@@ -260,7 +263,7 @@
       <div class="quick-head">
         <p class="kicker">SELF-HOSTED QUICKSTART</p>
         <h2 class="title" id="quickstart-title">DOCKER COMPOSE OR NODE 24. YOUR HARDWARE.</h2>
-        <p class="intro">Clone the <a href="https://github.com/SarrisBuilt/pantry" target="_blank" rel="noopener noreferrer">GitHub repo</a>, set your secrets, and connect your own Instacart session. An API key from the <a href="https://console.anthropic.com/" target="_blank" rel="noopener noreferrer">Anthropic Console</a> is optional.</p>
+        <p class="intro">Clone the <a href="https://github.com/SarrisBuilt/pantry" target="_blank" rel="noopener noreferrer">GitHub repo</a>, set your secrets, and connect your own Instacart session. Adding an AI provider (Anthropic, OpenAI, Gemini, or local Ollama) is completely optional.</p>
       </div>
 
       <div class="terminal">
@@ -289,7 +292,7 @@ openssl rand -hex 24
 docker compose build app
 docker compose run --rm --no-deps app node scripts/set-password.mjs</code></pre>
           </div>
-          <p class="panel-label">Put those values and your <code>AUTH_USERNAME</code> in <code>.env</code>, plus <code>ANTHROPIC_API_KEY</code> if you want the AI features.</p>
+          <p class="panel-label">Put those values and your <code>AUTH_USERNAME</code> in <code>.env</code>, plus one optional AI provider key or <code>AI_BASE_URL</code> if you want AI recipes and close-match search.</p>
           <div class="code">
             <div class="code-bar"><span>3. Start</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> Docker start command</span></button></div>
 <pre tabindex="0"><code>docker compose up -d</code></pre>
@@ -377,7 +380,7 @@ TRUST_PROXY=0</code></pre>
         </div>
         <div>
           <h3>Your data stays home</h3>
-          <p>The Postgres database and <code>./data/instacart-profile</code> stay on your own machine. Zero analytics, zero third-party app server. If you add an Anthropic key, AI requests go to Anthropic under your own account.</p>
+          <p>The Postgres database and <code>./data/instacart-profile</code> stay on your own machine. Zero analytics, zero third-party app server. If you enable an AI provider, requests go directly to that provider (or your local Ollama server) under your own key.</p>
         </div>
       </div>
     </div>
@@ -394,10 +397,10 @@ TRUST_PROXY=0</code></pre>
       <p class="footer-links">
         <a href="https://github.com/SarrisBuilt/pantry" target="_blank" rel="noopener noreferrer">GitHub</a>
         <span aria-hidden="true">·</span>
-        <a href="https://console.anthropic.com/" target="_blank" rel="noopener noreferrer">Anthropic Console</a>
+        <a href="https://github.com/SarrisBuilt/pantry#optional-ai-provider-agnostic-byok-or-local" target="_blank" rel="noopener noreferrer">AI Setup Docs</a>
       </p>
     </div>
-    <p class="footer-quiet">Not affiliated with or endorsed by Instacart or Anthropic. Automated browsing may conflict with retailer terms of service; use responsibly on your own account.</p>
+    <p class="footer-quiet">Not affiliated with or endorsed by Instacart, Anthropic, OpenAI, or Google. Automated browsing may conflict with retailer terms of service; use responsibly on your own account.</p>
   </div>
 </footer>
 

@@ -1,15 +1,14 @@
 import "server-only";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { getAnthropicClient, getRecipeModel, isAiConfigured } from "@/lib/ai-config";
+import { generateStructuredJson, getAiStatus } from "@/lib/ai";
 import { buildRecipePrompt, readMealProfile } from "@/lib/meal-profile";
 import { withHouseholdScope } from "@/lib/tenant";
 
-// Recipe generator. One Claude call per request: current inventory, the meal
+// Recipe generator. One AI call per request: current inventory, the meal
 // profile and past verdicts in, structured recipes out.
 
-const BaseRecipe = z.object({
+export const BaseRecipe = z.object({
   title: z.string(),
   dishType: z.string().describe('Short folder-style category, one or two words: "Pasta", "Chicken", "Tacos & Wraps", "Soup", ...'),
   servings: z.number().describe("The number of servings asked for"),
@@ -40,12 +39,19 @@ const BaseRecipe = z.object({
     .describe("Estimated per serving, rounded to whole numbers"),
 });
 // Asked for only when there are kids; without them the field does not exist.
-const FamilyRecipe = BaseRecipe.extend({ kidAppeal: z.string().describe("One sentence on why the kids go for this") });
+export const FamilyRecipe = BaseRecipe.extend({ kidAppeal: z.string().describe("One sentence on why the kids go for this") });
 
 export type GeneratedRecipe = z.infer<typeof BaseRecipe> & { kidAppeal?: string };
 
+export const recipeBatch = (hasKids: boolean): z.ZodType<{ recipes: GeneratedRecipe[] }> =>
+  z.object({ recipes: z.array(hasKids ? FamilyRecipe : BaseRecipe) });
+
 export async function generateRecipes(householdId: number): Promise<{ recipes: GeneratedRecipe[] } | { error: string }> {
-  if (!isAiConfigured()) return { error: "Set ANTHROPIC_API_KEY in .env to generate recipes." };
+  const ai = getAiStatus();
+  if (ai.state === "disabled") {
+    return { error: "Configure an AI provider in .env (Anthropic, OpenAI, Gemini, or local Ollama) to generate recipes." };
+  }
+  if (ai.state === "invalid") return { error: ai.error };
 
   const ctx = await withHouseholdScope(householdId, async (tx) => {
     const household = await tx.household.findUniqueOrThrow({ where: { id: householdId } });
@@ -62,17 +68,18 @@ export async function generateRecipes(householdId: number): Promise<{ recipes: G
   }
 
   const { system, user } = buildRecipePrompt(ctx.profile, ctx.items, ctx.history);
-  const response = await getAnthropicClient().messages.parse({
-    model: getRecipeModel(),
-    max_tokens: 16000,
+  const { recipes } = await generateStructuredJson({
+    role: "recipe",
+    name: "recipe_batch",
     system,
-    messages: [{ role: "user", content: user }],
-    output_config: { format: zodOutputFormat(z.object({ recipes: z.array(ctx.profile.kids > 0 ? FamilyRecipe : BaseRecipe) })) },
+    user,
+    schema: recipeBatch(ctx.profile.kids > 0),
+    maxTokens: 16000,
+    // Four recipes are a long answer, and a local model writes slowly. Node's
+    // fetch gives up at 5 minutes without a reply, so stay below that.
+    timeoutMs: 280_000,
   });
-  const recipes: GeneratedRecipe[] = response.parsed_output?.recipes ?? [];
-  if (response.stop_reason === "refusal" || recipes.length === 0) {
-    return { error: "Recipe generation failed. Try again." };
-  }
+  if (recipes.length === 0) return { error: "Recipe generation failed. Try again." };
 
   // Each batch replaces the previous one. Favorites, and recipes that were made
   // or rated, are kept: they teach the next batch.
