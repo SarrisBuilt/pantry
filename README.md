@@ -1,40 +1,33 @@
 # Pantry
 
-**Self-hosted household grocery list, pantry inventory, AI dinner planner, and fill-only Instacart cart builder.**
+**Self-hosted grocery list, pantry tracker, and fill-only Instacart cart builder. Skip the Sunday store-hopping.**
 
 [![Node >= 24](https://img.shields.io/badge/Node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
-[![Docker Ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#quickstart-with-docker)
+[![Fill-Only Carts](https://img.shields.io/badge/Instacart-fill--only-92E393)](#privacy-safety--security)
+[![Docker Ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#quickstart)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Paste one product link, match it across your other grocery stores, track real-time prices and delivery fees, fill your Instacart carts in parallel, and turn whatever is in your kitchen into dinners your household actually wants to eat.
+Keep one household grocery list, track what is actually in your kitchen, compare live prices across your Instacart stores, and fill your carts in one tap without handing your data to a third-party app server. **Pantry** runs on your own machine with PostgreSQL row-level security, drives your own logged-in local Chromium session strictly **fill-only** (it never opens checkout or places an order), and adds optional BYOK Anthropic AI for dinner recipes and cross-store product matching for pennies per run.
 
-**Fill-only by design:** Pantry runs locally on your own machine using your own logged-in Instacart browser session. It never opens checkout, never touches payment controls, never places an order, and never removes items already in your carts. You review every cart and check out yourself on Instacart.
-
----
-
-## What It Does
-
-- **Any Instacart store:** Add up to 12 stores with their Instacart retailer slugs (Aldi, Costco, Kroger, Target, Publix, Sprouts, Safeway, Wegmans, H-E-B, or any store Instacart serves at your address) along with each store's delivery fee, service fee percentage/minimum, free-delivery threshold, and order minimum.
-- **Paste one link, match across stores:** Paste a single Instacart product link and Pantry finds the exact same product ID at your other stores automatically. With an optional Anthropic API key (BYOK), it also searches stores that carry a store-brand equivalent, checks package size within 15%, auto-links close matches, and surfaces size/variety mismatches as one-tap suggestions.
-- **Price scouting and fee-aware smart cart plans:** Refreshes prices and stock across your saved store links (on demand or via an optional nightly cron endpoint), then runs a subset-enumeration planner across your enabled stores to suggest a low-total store split including delivery and service fees. You review the plan first, then Pantry fills all planned carts in parallel tabs and verifies each cart back against the plan.
-- **One-click single-store fills:** Assigns each needed item to its favorite store (if set) or cheapest cached in-stock store, consolidates small under-5-item stores automatically, and fills one store's cart on demand.
-- **Pantry inventory and restock cadences:** Track on-hand unit counts grouped by aisle. Hitting `0` automatically marks an item as needed; restocking clears it. Optional per-item restock cadences surface "due for restock" reminders.
-- **BYOK AI dinner recipes with a feedback loop:** Generates 4 dinner recipes from items currently on hand, tailored to your household profile (adults, kids, servings, allergies, dietary rules, likes/dislikes). Favorites organize by dish type, and past ratings (`Liked it` / `Meh` / `Pass`) feed back into future suggestions. Everything except recipe generation and AI cross-store matching works with zero API key.
+![Pantry mobile interface: multi-store grocery list with live prices, fee-aware smart cart planner, and inventory-driven AI dinner recipes](docs/images/ui-strip.jpg)
 
 ---
 
-## Important Notice (Local Personal Automation)
+## Why Pantry
 
-- Pantry automates a local Chromium browser logged into **your own** Instacart account on **your own** machine.
-- It is **strictly fill-only**: it never navigates to checkout, never submits payment or 2FA codes, never places orders, and never decreases or clears items already in a cart.
-- It is designed for **one household and one app instance** per install (because a single local Chromium profile and single-flight run lock back the browser).
-- Instacart's page markup can change without notice, and automated browsing may conflict with retailer terms of service. Use responsibly on your own personal account. Pantry is not affiliated with, endorsed by, or sponsored by Instacart or Anthropic.
+- **Paste one link, match every store:** Drop in a single Instacart product link and Pantry automatically checks for the exact same product ID at your other stores. With an optional Anthropic API key, it also searches store-brand equivalents, compares package sizes within 15%, auto-links close matches, and flags size mismatches for one-tap review.
+- **Any Instacart store at your address:** Add up to 12 stores using their Instacart retailer slugs (Aldi, Costco, Kroger, Target, Publix, Sprouts, Safeway, Wegmans, H-E-B, or anything Instacart delivers to you) along with each store's delivery fee, service fee, free-delivery threshold, and order minimum.
+- **Fee-aware smart cart planner + parallel cart filling:** Scouts fresh prices and stock across your saved links, runs a subset-enumeration heuristic to estimate a low-total store split including fees, lets you review the plan first, fills every planned cart in parallel tabs, and checks each cart back against the plan.
+- **One-click single-store fills:** Routes each needed item to its favorite store or cheapest in-stock store, consolidates small under-5-item stores automatically, and fills one store's cart on demand.
+- **Pantry inventory and restock cadences:** Track on-hand counts grouped by aisle. Hitting `0` automatically marks an item as needed; restocking clears it. Optional per-item cadences surface "due for restock" reminders.
+- **Inventory-driven AI dinner recipes (optional BYOK):** Turns what is actually on hand into 4 structured dinner recipes tailored to your household (adults, kids, servings, allergies, dietary rules, likes/dislikes), with favorites organized by dish type and a rating loop (`Liked it` / `Meh` / `Pass`) that shapes future batches.
+- **Strictly fill-only & private:** Never opens checkout, never submits payment or 2FA codes, never removes items already in a cart, and never lowers existing quantities. Zero analytics, zero intermediate servers, and dual-role PostgreSQL RLS under the hood.
 
 ---
 
-## Quickstart with Docker
+## Quickstart
 
-### 1. Clone and configure `.env`
+### Run with Docker (recommended)
 
 ```bash
 git clone https://github.com/SarrisBuilt/pantry.git
@@ -42,61 +35,42 @@ cd pantry
 cp .env.example .env
 ```
 
-Generate the secrets you need:
+Generate your secrets and login password hash:
 
 ```bash
-# Session signing secret (AUTH_SECRET)
+# 1. Generate AUTH_SECRET, POSTGRES_PASSWORD, and APP_DB_PASSWORD
 openssl rand -hex 32
-
-# Two database passwords (POSTGRES_PASSWORD and APP_DB_PASSWORD)
 openssl rand -hex 24
 openssl rand -hex 24
-```
 
-Build the app image and generate your login password hash (`AUTH_PASSWORD_HASH`):
-
-```bash
+# 2. Build the image and print your AUTH_PASSWORD_HASH line
 docker compose build app
 docker compose run --rm --no-deps app node scripts/set-password.mjs
 ```
 
-Paste the printed `AUTH_PASSWORD_HASH=...` line into `.env`, set `AUTH_USERNAME`, `AUTH_SECRET`, `POSTGRES_PASSWORD`, and `APP_DB_PASSWORD`, and optionally add `ANTHROPIC_API_KEY`.
-
-### 2. Start the stack
+Fill in `AUTH_USERNAME`, `AUTH_PASSWORD_HASH`, `AUTH_SECRET`, `POSTGRES_PASSWORD`, and `APP_DB_PASSWORD` in `.env` (plus `ANTHROPIC_API_KEY` if you want AI recipes and close-match store search), then start the stack:
 
 ```bash
 docker compose up -d
 ```
 
-Docker starts PostgreSQL 16, runs the one-shot `init` service (versioned Prisma migrations, restricted `app_user` role, forced row-level security, and initial household seed), fixes `./data` ownership for uid `1000`, and boots the app on **http://127.0.0.1:3008**.
+Open **http://localhost:3008**. Docker automatically initializes PostgreSQL 16, applies versioned Prisma migrations, sets up the restricted `app_user` role with forced row-level security, fixes `./data` permissions for uid `1000`, and seeds your household.
 
-### 3. Connect your Instacart session
+#### Connect your Instacart session (headless / Docker)
 
-Docker runs headless, so import your logged-in Instacart cookies once (and again whenever Instacart expires your session):
-
-1. In your everyday browser, log into `instacart.com` and select your delivery address.
-2. Export `instacart.com` cookies as JSON (including `httpOnly` cookies) using a browser extension such as Cookie-Editor.
-3. Save the file to `./data/instacart-cookies.json`.
-4. Run the import and **delete the cookie file immediately** (it is equivalent to your account password):
+1. Log into `instacart.com` in your everyday browser and pick your delivery address.
+2. Export `instacart.com` cookies as JSON (including `httpOnly` cookies) with a browser extension such as Cookie-Editor and save them to `./data/instacart-cookies.json`.
+3. Import the session, delete the cookie file right away, and list the exact retailer slugs available at your address:
 
 ```bash
 docker compose exec app npm run instacart:import
 rm -f ./data/instacart-cookies.json
-```
-
-### 4. Add your stores
-
-Discover the exact Instacart retailer slugs available at your delivery address:
-
-```bash
 docker compose exec app npm run instacart:retailers
 ```
 
-Open **http://localhost:3008**, sign in, open **Stores & settings**, and add the stores you shop along with their fees and minimums.
+Sign in at **http://localhost:3008**, open **Stores & settings**, and add the stores you shop.
 
----
-
-## Running Locally with Node 24+ (No Docker)
+### Run directly with Node 24+
 
 Requires **Node 24+**, **PostgreSQL 16+**, and Playwright Chromium (`npx playwright install chromium`).
 
@@ -108,9 +82,7 @@ cp .env.example .env
 cp .env.admin.example .env.admin
 ```
 
-1. Put your privileged PostgreSQL connection string (`DATABASE_URL`) and desired `APP_DB_PASSWORD` in `.env.admin` (**never** put `DATABASE_URL` in `.env`, because Next.js loads `.env` at runtime).
-2. In `.env`, set `APP_DATABASE_URL` (using `app_user` and the same `APP_DB_PASSWORD`), `AUTH_USERNAME`, `AUTH_SECRET`, and `AUTH_PASSWORD_HASH` (`npm run set-password`).
-3. Initialize the database, build, and start:
+Put your privileged PostgreSQL `DATABASE_URL` and `APP_DB_PASSWORD` in `.env.admin` (**never** in `.env`, because the running app loads `.env`). Put `APP_DATABASE_URL` (connecting as `app_user`), `AUTH_USERNAME`, `AUTH_SECRET`, and `AUTH_PASSWORD_HASH` (`npm run set-password`) in `.env`, then initialize and start:
 
 ```bash
 npm run db:init
@@ -118,7 +90,7 @@ npm run build
 npm start
 ```
 
-On a machine with a display, you can log into Instacart interactively in a visible browser window instead of exporting cookies:
+On a machine with a display, you can log into Instacart in a visible browser window instead of exporting cookies:
 
 ```bash
 npm run instacart:login
@@ -126,22 +98,30 @@ npm run instacart:login
 
 ---
 
-## Using It on Your Phone or Behind HTTPS
+## What It Costs (BYOK, Optional)
 
-By default, Docker publishes port `3008` only on `127.0.0.1` (`BIND_HOST=127.0.0.1`) and local Node listens only on `127.0.0.1`.
+Everything core (grocery list, inventory, cadences, exact-ID cross-store linking, price scouting, smart cart planning, and parallel cart filling) runs for **$0 with no API key**.
 
-### Option 1: Reverse proxy or tunnel over HTTPS (recommended)
+If you add an `ANTHROPIC_API_KEY` from [console.anthropic.com](https://console.anthropic.com/), you pay Anthropic directly under your own key. Estimates as of **2026-12-28** in USD from Anthropic's standard API pricing (`$3/$15` per 1M input/output tokens for Sonnet 4.6, `$1/$5` for Haiku 4.5):
 
-Keep `BIND_HOST=127.0.0.1` and point Caddy, nginx, Traefik, Tailscale Serve, or a Cloudflare Tunnel at `127.0.0.1:3008`:
+| Action | Default Model | Estimated Cost |
+|---|---|---|
+| Core grocery, inventory, price scout, exact-ID match, cart fills | *(none required)* | **$0** |
+| Generate 4 dinner recipes from inventory | `claude-sonnet-4-6` | ~$0.03 to $0.04 |
+| AI close-match search across stores (per pasted item) | `claude-haiku-4-5` | ~$0.002 (under $0.01) |
 
-```env
-APP_URL=https://pantry.example.com
-TRUST_PROXY=xff          # use "cloudflare" for Cloudflare / Cloudflare Tunnel
-```
+- Set a monthly spend limit in your Anthropic Console to cap usage.
+- You can override either model with `RECIPE_MODEL` or `MATCHER_MODEL` in `.env`.
 
-Setting an `https://` `APP_URL` automatically enables `__Host-pantry_session` `Secure` cookies, HSTS, and server-action origin checks. With Docker, rebuild after changing `APP_URL` (`docker compose up -d --build`).
+---
 
-### Option 2: Trusted home LAN (plain HTTP)
+## Using It on Your Phone
+
+By default, Docker publishes port `3008` only on `127.0.0.1` (`BIND_HOST=127.0.0.1`) and local Node binds only to `127.0.0.1`.
+
+### Option 1: Trusted home Wi-Fi (fastest)
+
+Set your computer's LAN IP in `.env`:
 
 ```env
 BIND_HOST=0.0.0.0
@@ -149,114 +129,95 @@ APP_URL=http://192.168.1.50:3008
 TRUST_PROXY=0
 ```
 
-Only expose plain HTTP on a trusted private network.
+Open **http://192.168.1.50:3008** on your phone. Because traffic is plain HTTP, only use this on a trusted private network.
+
+### Option 2: Private HTTPS via Tailscale Serve, Caddy, nginx, or Cloudflare Tunnel (recommended)
+
+Keep Pantry bound to loopback (`BIND_HOST=127.0.0.1`) and let a reverse proxy or tunnel terminate HTTPS:
+
+```env
+APP_URL=https://pantry.example.com
+TRUST_PROXY=xff          # use "cloudflare" behind Cloudflare / Cloudflare Tunnel
+```
+
+- **Tailscale Serve:** `tailscale serve --bg 3008`
+- **Caddy:** `pantry.example.com { reverse_proxy 127.0.0.1:3008 }`
+- **nginx / Cloudflare Tunnel:** point upstream at `http://127.0.0.1:3008`
+
+An `https://` `APP_URL` automatically enables `__Host-pantry_session` `Secure` cookies, HSTS, and server-action origin validation. With Docker, rebuild after changing `APP_URL` (`docker compose up -d --build`).
+
+**Install like a native app:** Open Pantry on your phone and tap **Add to Home screen** in your browser menu.
 
 ---
 
-## Optional Overnight Price Scout
+## Privacy, Safety & Security
 
-Set `CRON_SECRET` in `.env` (e.g. `openssl rand -hex 24`) to enable `POST /api/cron/scout`, which refreshes prices older than 24 hours while sharing the same single-flight browser lock as the UI.
+- **Local personal automation, strictly fill-only:** Pantry drives a local Chromium browser logged into your own Instacart account on your own machine. It never navigates to checkout, never enters payment or SMS codes, never places an order, and never clears or reduces existing cart contents. Automated browsing may conflict with retailer terms of service and breaks if page markup shifts; use responsibly on your own account.
+- **Single-household, single-instance:** Built for one household and one running app instance backed by `./data/instacart-profile` and an OS-backed cross-process SQLite lock (`node:sqlite`) so web runs and CLI scripts never collide. Keep `./data` private (it holds your Instacart session, and `INSTACART_DIAG=1` screenshots can show your delivery address).
+- **Strict dual-role PostgreSQL RLS:** Privileged `DATABASE_URL` exists only inside the one-shot `init` step (`scripts/init-db.mjs`). The running app connects solely as `app_user` (`APP_DATABASE_URL`), which owns zero database objects, has no superuser/BYPASSRLS/CREATEROLE rights, and has no bypass policy. The app verifies its connected role before its first tenant query.
+- **Hardened browser & auth:** Automated contexts block service workers, validate every Instacart product URL and store slug, abort off-domain/private-IP navigations and all popup requests before they leave Chromium (`ctx.route` + CDP Fetch across every redirect hop), and guard login with `bcryptjs` + constant-time username checks, `HS256` JWT sessions, explicit single-header `TRUST_PROXY` lockout (8 tries / 15 min), and strict framing/security headers.
 
-Example crontab entry (runs daily at 5:15 AM):
+---
+
+## Configuration (`.env`)
+
+Real environment variables always override `.env`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AUTH_USERNAME` | `household` | Login username for the household. |
+| `AUTH_PASSWORD_HASH` | *(required)* | Printed by `npm run set-password`. |
+| `AUTH_SECRET` | *(required)* | Cookie signing secret (at least 32 bytes). |
+| `APP_URL` | `http://localhost:3008` | Public URL; `https://` turns on `Secure`/`__Host-` cookies and HSTS. |
+| `ALLOWED_ORIGINS` | *(empty)* | Extra comma-separated `host:port` origins allowed for Server Actions. |
+| `COOKIE_SECURE` | *(auto)* | Force `Secure` cookies on (`1`) or off (`0`). |
+| `TRUST_PROXY` | `0` | Trusted client-IP header for rate limiting: `0`, `xff`, or `cloudflare`. |
+| `PORT`, `BIND_HOST` | `3008`, `127.0.0.1` | Host port and Docker bind interface (`HOST` for local Node). |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `pantry`, *(required)*, `pantry` | Postgres container credentials (Docker only; never passed to `app`). |
+| `APP_DB_PASSWORD` | *(required)* | Password for restricted `app_user` (12 to 128 URL-safe chars). |
+| `APP_DATABASE_URL` | *(local Node)* | Runtime `app_user` connection string (Docker sets this automatically). |
+| `HOUSEHOLD_ID`, `SEED_HOUSEHOLD_NAME`, `SEED_OWNER_EMAIL` | `1`, `My Household`, `owner@example.com` | Single household seeded once on first init. |
+| `ANTHROPIC_API_KEY` | *(empty)* | Optional BYOK Anthropic key for recipes and AI cross-store matching. |
+| `RECIPE_MODEL`, `MATCHER_MODEL` | `claude-sonnet-4-6`, `claude-haiku-4-5` | Optional Anthropic model overrides. |
+| `CRON_SECRET` | *(empty)* | Enables `POST /api/cron/scout` (`x-cron-secret` header) for overnight price refreshes. |
+| `DATA_DIR` | `./data` | Storage folder for Instacart browser profile, lock, and optional diag screenshots. |
+| `INSTACART_HEADLESS`, `INSTACART_DIAG` | `true`, `0` | Show browser locally (`false`) or save failure screenshots (`1`). |
+
+**Optional overnight price scout:** Set `CRON_SECRET` in `.env` and call it from cron:
 
 ```cron
 15 5 * * * curl -fsS -X POST -H "x-cron-secret: YOUR_CRON_SECRET" http://127.0.0.1:3008/api/cron/scout >/dev/null
 ```
 
----
-
-## Bring Your Own AI Key (Optional)
-
-Everything except **Recipes** and **AI cross-store product matching** works without an API key (exact same-product-ID matching across stores still works without AI).
-
-To enable both, set `ANTHROPIC_API_KEY` from [console.anthropic.com](https://console.anthropic.com/) in `.env`:
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | *(empty)* | Your Anthropic API key, billed directly to your account. |
-| `RECIPE_MODEL` | `claude-sonnet-4-6` | Model used for generating structured dinner recipes. |
-| `MATCHER_MODEL` | `claude-haiku-4-5` | Fast model used for naming pasted products and comparing search results. |
-
----
-
-## How the Optimizer Works
-
-The smart cart planner uses a **subset-enumeration heuristic** across up to **12 enabled stores** (`4,095` subsets). Within each candidate store subset, every needed item is assigned to its cheapest in-stock store scaled by that store's percentage service fee; flat delivery fees, free-delivery thresholds, service-fee minimums, and order minimums are then applied per store.
-
-Because item assignment inside a subset is greedy, the planner will not deliberately pay more for an item to push a store across an order minimum or free-delivery threshold. It is an estimate shown for your review before any cart is touched.
-
----
-
-## Security and Isolation
-
-- **Strict dual-role PostgreSQL RLS:** Privileged `DATABASE_URL` is used only by the one-shot `init` step (`scripts/init-db.mjs`). The running app connects solely as `app_user` (`APP_DATABASE_URL`), which owns no database objects, has no superuser/BYPASSRLS/CREATEROLE rights, and has no bypass policy (`is_owner` does not exist). The app verifies its connected database role before running its first tenant query.
-- **Browser navigation guard:** Every automated browser context runs with service workers blocked, strict Instacart URL/slug validation, `ctx.route` pre-request filtering (including blocking all popup navigations before their first request), and Chromium CDP Fetch interception across every HTTP redirect hop.
-- **Cross-process profile lock:** Web actions and CLI scripts share an OS-backed exclusive SQLite lock (`node:sqlite`) in `DATA_DIR` so concurrent runs cannot corrupt the Chromium profile and crashed processes release immediately.
-- **Auth hardening:** `bcryptjs` password verification (constant-time username check + dummy hash round on unknown usernames), `HS256` JWT sessions (`jose`), explicit single-header `TRUST_PROXY` login rate limiting (8 attempts per 15 minutes), and strict security headers.
-- **Keep `./data` private:** `./data/instacart-profile` holds your logged-in Instacart session. If you enable `INSTACART_DIAG=1`, failure screenshots under `./data/diag` may show your delivery address.
-
----
-
-## Configuration Reference
-
-| Variable | Default | Description |
-|---|---|---|
-| `AUTH_USERNAME` | `household` | Login username. |
-| `AUTH_PASSWORD_HASH` | *(required)* | Generated by `npm run set-password`. |
-| `AUTH_SECRET` | *(required)* | Session signing key (at least 32 bytes). |
-| `APP_URL` | `http://localhost:3008` | Public URL used for origin checks, HSTS, and cookie security. |
-| `ALLOWED_ORIGINS` | *(empty)* | Extra comma-separated `host:port` origins for Server Actions. |
-| `COOKIE_SECURE` | *(auto)* | Force `Secure` + `__Host-` cookie on (`1`) or off (`0`). |
-| `TRUST_PROXY` | `0` | Proxy IP header to trust for rate limiting: `0`, `xff`, or `cloudflare`. |
-| `PORT`, `BIND_HOST` | `3008`, `127.0.0.1` | Host port and bind interface (Docker). |
-| `HOST` | `127.0.0.1` | Bind address (local Node). |
-| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `pantry`, *(required)*, `pantry` | Postgres container credentials (Docker only). |
-| `APP_DB_PASSWORD` | *(required)* | Password assigned to restricted `app_user` (12 to 128 URL-safe chars). |
-| `APP_DATABASE_URL` | *(local Node)* | Runtime connection string for `app_user` (Docker sets this automatically). |
-| `HOUSEHOLD_ID` | `1` | Household ID served by this single-household instance. |
-| `SEED_HOUSEHOLD_NAME`, `SEED_OWNER_EMAIL` | `My Household`, `owner@example.com` | Initial household name and owner record created by `db:init`. |
-| `ANTHROPIC_API_KEY` | *(empty)* | Optional Anthropic API key for recipes and AI cross-store matching. |
-| `RECIPE_MODEL`, `MATCHER_MODEL` | `claude-sonnet-4-6`, `claude-haiku-4-5` | Optional Anthropic model overrides. |
-| `CRON_SECRET` | *(empty)* | Secret for `POST /api/cron/scout` (`x-cron-secret` header). |
-| `DATA_DIR` | `./data` | Storage folder for Instacart browser profile, lock, and optional diag screenshots. |
-| `INSTACART_HEADLESS` | `true` | Set `false` locally (with a display) to watch Chromium run. |
-| `INSTACART_DIAG` | `0` | Set `1` to save failure screenshots under `DATA_DIR/diag`. |
-
----
-
-## Backups and Upgrades
-
-**Backup PostgreSQL (Docker):**
+**Backups & upgrades (Docker):**
 
 ```bash
+# Backup database
 docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-pantry}" "${POSTGRES_DB:-pantry}" > pantry-backup.sql
+
+# Upgrade in place (init automatically applies new migrations + RLS)
+git pull && docker compose up -d --build
 ```
-
-**Upgrade:**
-
-```bash
-git pull
-docker compose up -d --build
-```
-
-The `init` service automatically applies any new Prisma migrations and re-applies `prisma/rls.sql` safely before starting `app`. For local Node installs, run `npm install && npm run db:init && npm run build` and restart.
 
 ---
 
-## Development and Tests
+## Development & Tests
 
 ```bash
-# Unit + real-Chromium navigation-guard + multi-process lock tests (no DB or API key needed)
+# 94 unit, real-Chromium navigation-guard, and multi-process lock tests (no DB or API key, $0)
 npm test
 
 # Lint and production build
-npm run lint
-npm run build
+npm run lint && npm run build
 
-# Live PostgreSQL RLS, role-ownership, and store-slug-trigger integration tests
-# (requires DATABASE_URL in .env.admin and APP_DATABASE_URL in .env)
+# 11 live PostgreSQL RLS, role-ownership, and store-slug-trigger integration tests
 npm run test:rls
 ```
+
+- `src/lib/instacart-bot.mjs` + `src/lib/navigation-guard.mjs` hold the fill-only Playwright engine and pre-request redirect/popup guards.
+- `src/lib/optimizer.ts` holds the fee-aware subset-enumeration cart planner (heuristic, up to 12 enabled stores; items are assigned greedily per subset, so the plan is always shown for review first).
+- `src/lib/recipes.ts` + `src/lib/meal-profile.ts` hold the BYOK recipe generator and household profile prompts.
+- `prisma/rls.sql` + `scripts/init-db.mjs` enforce strict dual-role tenant isolation.
 
 ## License
 
