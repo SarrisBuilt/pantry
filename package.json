@@ -1,0 +1,51 @@
+{
+  "name": "pantry",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Self-hosted grocery list, inventory and recipe app that fills your Instacart carts for you to review.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "next dev -p 3008",
+    "build": "next build",
+    "start": "node scripts/start.mjs",
+    "lint": "eslint",
+    "test": "node --test \"src/**/*.test.ts\" \"src/**/*.test.mjs\"",
+    "test:rls": "node scripts/test-rls.mjs",
+    "db:init": "node scripts/init-db.mjs",
+    "db:generate": "prisma generate",
+    "set-password": "node scripts/set-password.mjs",
+    "instacart:login": "node scripts/instacart-login.mjs",
+    "instacart:import": "node scripts/instacart-import-cookies.mjs",
+    "instacart:retailers": "node scripts/instacart-retailers.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.116.0",
+    "@prisma/client": "^6.19.3",
+    "bcryptjs": "^3.0.3",
+    "jose": "^6.2.3",
+    "lucide-react": "^1.14.0",
+    "next": "16.2.6",
+    "pg": "^8.13.0",
+    "playwright": "1.61.1",
+    "prisma": "^6.19.3",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^20",
+    "@types/pg": "^8.11.10",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.2.6",
+    "tailwindcss": "^4",
+    "tsx": "^4.21.0",
+    "typescript": "^5"
+  }
+}

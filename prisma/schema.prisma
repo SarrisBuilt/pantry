@@ -1,0 +1,232 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+// DATABASE_URL is the privileged role and is used ONLY by scripts/init-db.mjs
+// (migrations, role setup, seeding). The running app connects as app_user
+// through APP_DATABASE_URL; see src/lib/prisma-scoped.ts and prisma/rls.sql.
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Tenant root. Row-level security isolates every table on app.household_id.
+model Household {
+  id         Int    @id @default(autoincrement())
+  name       String
+  ownerEmail String
+
+  // Who the recipe generator cooks for; shape in src/lib/meal-profile.ts.
+  mealProfile Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members Member[]
+  stores  Store[]
+  items   Item[]
+  runs    ListRun[]
+  recipes Recipe[]
+}
+
+model Member {
+  id          Int        @id @default(autoincrement())
+  householdId Int
+  email       String
+  role        MemberRole @default(MEMBER)
+  createdAt   DateTime   @default(now())
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, email])
+}
+
+enum MemberRole {
+  OWNER
+  MEMBER
+}
+
+// One Instacart storefront the household shops. `slug` is Instacart's retailer
+// slug, the part after /store/ in its address (aldi, costco, kroger, ...).
+model Store {
+  id          Int      @id @default(autoincrement())
+  householdId Int
+  slug        String
+  label       String
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  // Cost model for the optimizer. Money is in cents; serviceFeePct is a
+  // fraction (0.05 = 5%). A null freeOverCents means delivery is never free.
+  deliveryFeeCents   Int   @default(399)
+  serviceFeePct      Float @default(0.05)
+  serviceFeeMinCents Int   @default(0)
+  freeOverCents      Int?
+  minOrderCents      Int   @default(1000)
+
+  household  Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  mappings   ItemMapping[]
+  runItems   ListRunItem[]
+  cartLinks  CartLink[]
+  favoriteOf Item[]        @relation("FavoriteStore")
+
+  @@unique([householdId, slug])
+  @@index([householdId])
+}
+
+// A grocery the household tracks.
+model Item {
+  id              Int       @id @default(autoincrement())
+  householdId     Int
+  name            String
+  // How many a cart fill adds.
+  defaultQty      Int       @default(1)
+  // Units in the house. Reaching 0 turns lowStock on; leaving 0 turns it off.
+  onHand          Int       @default(0)
+  // Restock cadence in days (null = on demand only).
+  cadenceDays     Int?
+  lowStock        Boolean   @default(false)
+  lastOrderedAt   DateTime?
+  // When set, one-click staging always uses this store for the item. The
+  // smart optimizer still shops purely on price.
+  favoriteStoreId Int?
+  // Aisle used for grouping; null renders under "Other".
+  category        String?
+  // Close matches the store finder would not link on its own, keyed by
+  // storeId: { url, name, priceCents, reason }. The optimizer never reads it.
+  matchSuggestions Json?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  household     Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  favoriteStore Store?        @relation("FavoriteStore", fields: [favoriteStoreId], references: [id], onDelete: SetNull)
+  mappings      ItemMapping[]
+  runItems      ListRunItem[]
+
+  @@index([householdId])
+}
+
+// Links an item to one product at one store. externalRef is a normalized
+// Instacart product URL, or "" for "search by name at this store".
+model ItemMapping {
+  id          Int      @id @default(autoincrement())
+  itemId      Int
+  storeId     Int
+  externalRef String
+  matchedVia  MatchVia @default(PINNED)
+
+  // Price and stock as last read from the product page.
+  priceCents Int?
+  inStock    Boolean?
+  checkedAt  DateTime?
+
+  // Set when the store finder made the link: "EXACT" = the same product,
+  // "SIMILAR" = closest match of about the same size. null = linked by hand.
+  matchKind String?
+  matchName String?
+  createdAt DateTime @default(now())
+
+  item  Item  @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([itemId, storeId])
+  @@index([storeId])
+}
+
+enum MatchVia {
+  PINNED
+  SEARCH
+}
+
+// One cart-filling event.
+model ListRun {
+  id          Int       @id @default(autoincrement())
+  householdId Int
+  status      RunStatus @default(DRAFT)
+  // Smart runs: the chosen plan, the cart check, and why a run FAILED.
+  planJson    Json?
+  verifyJson  Json?
+  error       String?
+  createdAt   DateTime  @default(now())
+
+  household Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  items     ListRunItem[]
+  cartLinks CartLink[]
+
+  @@index([householdId])
+}
+
+enum RunStatus {
+  DRAFT
+  SCOUTING
+  PLANNED
+  STAGING
+  VERIFYING
+  CONFIRMED
+  CANCELLED
+  FAILED
+  BUILT
+  ORDERED
+}
+
+model ListRunItem {
+  id          Int      @id @default(autoincrement())
+  runId       Int
+  itemId      Int
+  storeId     Int
+  qty         Int      @default(1)
+  externalRef String?
+  matchedVia  MatchVia @default(PINNED)
+  // Price at planning time.
+  priceCents  Int?
+  // What happened to the line; a null note means it was added cleanly.
+  added       Boolean  @default(true)
+  note        String?
+
+  run   ListRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  item  Item    @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  store Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([runId])
+}
+
+// Link to one store's filled cart. The person opens it and checks out.
+model CartLink {
+  id        Int      @id @default(autoincrement())
+  runId     Int
+  storeId   Int
+  url       String
+  kind      LinkKind @default(DEEPLINK)
+  createdAt DateTime @default(now())
+
+  run   ListRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  store Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([runId])
+}
+
+enum LinkKind {
+  DEEPLINK
+}
+
+// A generated recipe. madeAt and verdict feed back into later prompts.
+model Recipe {
+  id          Int            @id @default(autoincrement())
+  householdId Int
+  title       String
+  recipeJson  Json
+  favorite    Boolean        @default(false)
+  madeAt      DateTime?
+  verdict     RecipeVerdict?
+  createdAt   DateTime       @default(now())
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@index([householdId, createdAt])
+}
+
+enum RecipeVerdict {
+  LIKED
+  MEH
+  REJECTED
+}

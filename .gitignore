@@ -1,0 +1,19 @@
+node_modules/
+.next/
+data/
+
+# Secrets and local configuration
+.env
+.env.*
+.env.admin
+!.env.example
+!.env.admin.example
+
+# Instacart session material. Never commit: these are live credentials.
+instacart-cookies.json
+.instacart-profile/
+.instacart-diag/
+
+next-env.d.ts
+*.tsbuildinfo
+.DS_Store

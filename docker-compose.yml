@@ -1,0 +1,87 @@
+# docker compose up -d --build
+# Settings come from .env; see .env.example.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pantry}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-pantry}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # -h: during first-time setup the server answers on its socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Migrations, the restricted app_user role, row-level security and the first
+  # household. Runs on every start, then exits. The only service besides the
+  # database itself that gets the privileged password.
+  init:
+    build:
+      context: .
+      args:
+        APP_URL: ${APP_URL:-}
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pantry}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pantry}?schema=public
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+      HOUSEHOLD_ID: ${HOUSEHOLD_ID:-1}
+      SEED_HOUSEHOLD_NAME: ${SEED_HOUSEHOLD_NAME:-My Household}
+      SEED_OWNER_EMAIL: ${SEED_OWNER_EMAIL:-owner@example.com}
+    command: ["node", "scripts/init-db.mjs"]
+
+  # Docker creates a missing ./data as root, which the app could not write to.
+  data-dir:
+    image: postgres:16-alpine
+    restart: "no"
+    network_mode: none
+    entrypoint: ["chown", "-R", "1000:1000", "/data"]
+    volumes:
+      - ./data:/data
+
+  app:
+    build:
+      context: .
+      args:
+        APP_URL: ${APP_URL:-}
+    init: true
+    shm_size: "1gb"
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      data-dir:
+        condition: service_completed_successfully
+    env_file: .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3008"
+      DATA_DIR: "/app/data"
+      APP_DATABASE_URL: "postgresql://app_user:${APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-pantry}?schema=public"
+      # env_file brings in everything from .env. Blank out the privileged
+      # credentials so this container never holds them.
+      DATABASE_URL: ""
+      POSTGRES_USER: ""
+      POSTGRES_PASSWORD: ""
+    # This machine only by default: a port open to the network would let visitors
+    # go around a reverse proxy or tunnel. BIND_HOST=0.0.0.0 opens it to the LAN.
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-3008}:3008"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3008/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  pgdata:
