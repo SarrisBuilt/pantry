@@ -4,7 +4,7 @@ import { requireSession } from "@/lib/auth";
 import { describeHousehold, readMealProfile } from "@/lib/meal-profile";
 import { withHouseholdScope } from "@/lib/tenant";
 import { saveMealProfileAction } from "../actions";
-import { Callout, PageHeader } from "../parts";
+import { Callout, EnvReloadHint, PageHeader } from "../parts";
 import { summaryReset } from "../ui";
 import { GenerateButton } from "./GenerateButton";
 import { RecipeCard } from "./RecipeCard";
@@ -52,14 +52,16 @@ export default async function RecipesPage() {
         <Callout tone="warn" icon={KeyRound} title="Recipes need an AI provider">
           <p>
             Set <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code> or <code>GEMINI_API_KEY</code> in <code>.env</code>,
-            or point <code>AI_BASE_URL</code> at a local OpenAI-compatible server such as Ollama, then restart. With a key,
-            requests are billed to your own account. Everything else in Pantry works without it.
+            or point <code>AI_BASE_URL</code> at a local OpenAI-compatible server such as Ollama. With a key, requests are
+            billed to your own account. Everything else in Pantry works without it.
           </p>
+          <p className="mt-2"><EnvReloadHint /></p>
         </Callout>
       )}
       {aiStatus.state === "invalid" && (
         <Callout tone="warn" icon={TriangleAlert} title="The AI settings need a fix">
-          <p>{aiStatus.error} Then restart. Everything else in Pantry keeps working.</p>
+          <p>{aiStatus.error} Everything else in Pantry keeps working.</p>
+          <p className="mt-2"><EnvReloadHint /></p>
         </Callout>
       )}
 

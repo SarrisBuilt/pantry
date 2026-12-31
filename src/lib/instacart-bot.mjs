@@ -176,7 +176,7 @@ async function verifyPinnedProductPage(page, pinnedUrl, slug, itemName) {
 // Search results lead with sponsored/"featured" cards that can be a totally
 // different product (searching "tomato" surfaced a ground-beef promo as the
 // first Add button). So never take the first Add blindly: require the button's
-// aria-label — or its product card's text — to contain a word of the item name.
+// aria-label (or its product card's text) to contain a word of the item name.
 async function findMatchingAdd(page, name) {
   const toks = nameTokens(name);
   let firstVisible = null;
@@ -190,7 +190,7 @@ async function findMatchingAdd(page, name) {
       if (toks.length === 0) return { btn, matched: true };
       const label = ((await btn.getAttribute("aria-label").catch(() => "")) || "").toLowerCase();
       if (toks.some((t) => label.includes(t))) return { btn, matched: true };
-      // Bare "Add" buttons carry no product in the label — read the card around it.
+      // Bare "Add" buttons carry no product in the label; read the card around it.
       if (!label || label === "add") {
         const cardText = await btn
           .evaluate((el) => {
@@ -206,7 +206,7 @@ async function findMatchingAdd(page, name) {
 }
 
 // A search result that's ALREADY in the cart renders a quantity stepper where
-// its Add button would be — findMatchingAdd sees nothing and the item used to
+// its Add button would be: findMatchingAdd sees nothing and the item used to
 // be reported as a failure. A token-matched stepper means it's staged already.
 async function findMatchingStepper(page, name) {
   const toks = nameTokens(name);
@@ -225,7 +225,7 @@ async function findMatchingStepper(page, name) {
 }
 
 // Instacart renders key controls twice (sticky header + detail panel) and the
-// first DOM match is often the hidden one — .first() alone is a trap. Walk the
+// first DOM match is often the hidden one; .first() alone is a trap. Walk the
 // matches and return the first VISIBLE element, or null.
 async function firstVisible(locator, cap = 10) {
   const n = Math.min(await locator.count(), cap);
@@ -237,7 +237,7 @@ async function firstVisible(locator, cap = 10) {
 }
 
 // On a pinned product page the in-cart control is a "N in cart" qty DROPDOWN
-// (no +/- steppers), and the header cart badge counts DISTINCT items — so
+// (no +/- steppers), and the header cart badge counts DISTINCT items, so
 // stepper-and-badge logic can never set a quantity here. Drive the dropdown:
 // read current units, open it, pick the option matching the wanted qty, and
 // verify the combobox text. Only ever RAISES the quantity: units someone already
@@ -292,7 +292,7 @@ async function setPinnedQty(page, qty) {
   return (await readUnits()).units;
 }
 
-// The cart badge updates asynchronously and 1.5s was often not enough — a
+// The cart badge updates asynchronously and 1.5s was often not enough; a
 // successful add got reported as "cart count did not increase". Poll instead.
 async function waitForCountIncrease(page, prev, timeoutMs = 9000) {
   const deadline = Date.now() + timeoutMs;
@@ -316,7 +316,7 @@ async function addOneItem(page, slug, line, diagTag) {
     page,
     pinnedUrl ?? `https://www.instacart.com/store/${slug}/search/${encodeURIComponent(line.name)}`,
   );
-  // Wait for the element we actually read next instead of networkidle —
+  // Wait for the element we actually read next instead of networkidle:
   // Instacart's analytics beacons keep the network busy forever, so the old
   // networkidle wait burned its full 20s on nearly every product page.
   if (pinnedUrl) {
@@ -340,7 +340,7 @@ async function addOneItem(page, slug, line, diagTag) {
   let addBtn = null;
   if (pinnedUrl) {
     // Product detail page. Its own CTA is `data-testid="submit-button"`
-    // ("Add to cart", NO aria-label) — while the related-items carousel below
+    // ("Add to cart", NO aria-label), while the related-items carousel below
     // is full of `aria-label^="Add"` buttons for other products (first one
     // observed: ground beef, on a tomato page). Only the detail CTA is safe.
     // First confirm the page really is the pinned product.
@@ -352,7 +352,7 @@ async function addOneItem(page, slug, line, diagTag) {
     // Already in the cart from a previous run: the CTA reads "N in cart"
     // instead of "Add to cart" (clicking it opens a qty dropdown, the cart
     // count never rises, and the item used to be reported as a failure).
-    // (It's a combobox — data-testid "select-button" — not a role=button.)
+    // (It's a combobox with data-testid "select-button", not a role=button.)
     const inCart = await firstVisible(
       page.locator('[data-testid="select-button"], button').filter({ hasText: /\d+\s*in cart/i }),
     );
@@ -361,7 +361,7 @@ async function addOneItem(page, slug, line, diagTag) {
       const units = await setPinnedQty(page, Math.max(1, line.qty || 1));
       return { name: line.name, added: true, qty: units ?? line.qty, alreadyInCart: true };
     }
-    // A pinned product can be out of stock at this store — no CTA exists and
+    // A pinned product can be out of stock at this store: no CTA exists and
     // that's a real availability gap, not a bot failure. Say so. Match the
     // standalone badge only: "If out of stock, replace with best match" (the
     // substitution preference row) contains the same words in a sentence.
@@ -378,7 +378,7 @@ async function addOneItem(page, slug, line, diagTag) {
     // than a wrong item).
     const found = await findMatchingAdd(page, line.name);
     if (!found?.btn || !found.matched) {
-      // No matching Add — but a matching stepper means it's already in the
+      // No matching Add, but a matching stepper means it's already in the
       // cart from a previous run. That's success, not a miss.
       const stepper = await findMatchingStepper(page, line.name);
       if (stepper) {
@@ -401,7 +401,7 @@ async function addOneItem(page, slug, line, diagTag) {
   await page.waitForSelector('[aria-label*="Items in cart"]', { timeout: 5000 }).catch(() => {});
   const before = await getCartCount(page);
 
-  // Click Add and VERIFY the cart count rose — clicking a button is not proof
+  // Click Add and VERIFY the cart count rose: clicking a button is not proof
   // the item persisted. Second attempt force-clicks: tooltips/promo bubbles
   // sit over buttons and make a normal (actionability-checked) click time out.
   let added = 0;
@@ -428,14 +428,14 @@ async function addOneItem(page, slug, line, diagTag) {
 
   // Bump to the requested quantity.
   if (pinnedUrl) {
-    // The Add turned into a "N in cart" qty dropdown — drive it directly.
+    // The Add turned into a "N in cart" qty dropdown: drive it directly.
     if (qty > 1) {
       const units = await setPinnedQty(page, qty);
       return { name: line.name, added: true, qty: units ?? 1, cartCount: await getCartCount(page) };
     }
   } else {
     // Search card: +/- steppers replace the Add button. The header badge only
-    // counts distinct items, so increments can't be verified through it —
+    // counts distinct items, so increments can't be verified through it;
     // best-effort clicks with settle pauses. Prefer a stepper labeled with
     // the item's name; no `Add`-button fallback (wrong-product risk).
     const toks = nameTokens(line.name);
@@ -817,10 +817,11 @@ export async function searchStore(slug, query, opts = {}) {
 // source: { url, name, slug?, query?, describe?(title) -> query }.
 // With a slug, the source product is opened at its own store first: its price
 // is returned (the pasted link gets priced too) and its page title is handed to
-// describe(), which turns it into the search query. With opts.exactOnly a store
-// that does not carry the same product ID is reported as { noExact: true }
-// instead of being searched. Returns
-// { source: { priceCents?, inStock?, title, error? }, results }.
+// describe(), which turns it into the search query. describe() may cost an AI
+// call, so it runs at most once, when the first store turns out not to carry the
+// same product ID. With opts.exactOnly, or once describe() has failed, such a
+// store is reported as { noExact: true } instead of being searched. Returns
+// { source: { priceCents?, inStock?, title, error? }, results, aiError? }.
 export async function findAcrossStores(source, targets, opts = {}) {
   const progress = progressReporter(opts);
   const parsed = parseInstacartProductUrl(source.url);
@@ -844,9 +845,8 @@ export async function findAcrossStores(source, targets, opts = {}) {
         sourceInfo = { title: "", error: e.message };
       }
     }
-    const query = opts.exactOnly
-      ? ""
-      : (source.query ?? (source.describe ? await source.describe(sourceInfo.title) : source.name));
+    let query = source.query ?? (source.describe ? null : source.name);
+    let aiError = null;
     for (let i = 0; i < targets.length; i++) {
       if (wantsCancel(opts)) break;
       const t = targets[i];
@@ -860,7 +860,16 @@ export async function findAcrossStores(source, targets, opts = {}) {
           });
           continue;
         }
-        if (opts.exactOnly) {
+        if (query === null && !opts.exactOnly && aiError === null && !wantsCancel(opts)) {
+          try {
+            query = await source.describe(sourceInfo.title);
+          } catch (e) {
+            if (e?.code === "NEEDS_AUTH") throw e;
+            // The exact-ID checks need no AI, so the other stores still get theirs.
+            aiError = e instanceof Error ? e.message : String(e);
+          }
+        }
+        if (opts.exactOnly || aiError !== null) {
           results.push({ storeId: t.storeId, noExact: true });
           continue;
         }
@@ -873,7 +882,7 @@ export async function findAcrossStores(source, targets, opts = {}) {
       await sleep(250);
     }
     progress({ step: targets.length, total: targets.length, detail: "done" });
-    return { source: sourceInfo, results };
+    return { source: sourceInfo, results, ...(aiError ? { aiError } : {}) };
   });
 }
 

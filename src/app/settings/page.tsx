@@ -1,10 +1,11 @@
 import { ChevronRight } from "lucide-react";
+import { getAiStatus } from "@/lib/ai";
 import { requireSession } from "@/lib/auth";
 import { MAX_OPTIMIZER_STORES } from "@/lib/optimizer";
 import { withHouseholdScope } from "@/lib/tenant";
 import { saveCadenceAction } from "../actions";
 import { StoreLinkForm } from "../StoreLinkForm";
-import { PageHeader } from "../parts";
+import { EnvReloadHint, PageHeader } from "../parts";
 import { summaryReset } from "../ui";
 import { AddStoreForm, StoreCard } from "./StoreForms";
 
@@ -21,10 +22,46 @@ export default async function SettingsPage() {
     }),
   }));
   const enabled = stores.filter((s) => s.enabled);
+  const ai = getAiStatus();
+  const [aiBadge, aiTone] = {
+    disabled: ["Off (optional)", "text-text-3"],
+    invalid: ["Needs a fix", "border-warn-line bg-warn-lo text-warn"],
+    ready: ["Configured", "border-brand-line bg-brand-lo text-brand"],
+  }[ai.state];
 
   return (
     <main className="grid gap-7">
       <PageHeader title="Stores & settings">Where Pantry shops, what each store charges, and which products it links to.</PageHeader>
+
+      <section className="surface-card grid min-w-0 gap-2 p-4 text-[0.84rem] leading-relaxed text-text-2 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <h2 className="text-base font-semibold tracking-tight text-text-1">AI provider</h2>
+          <span className={`badge ${aiTone}`}>{aiBadge}</span>
+        </div>
+        {ai.state === "disabled" && (
+          <p>
+            Lists, inventory, prices, exact-product links and cart fills all work without AI. To add recipes and close
+            matches at other stores, set <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code> or{" "}
+            <code>GEMINI_API_KEY</code> in <code>.env</code>, or <code>AI_BASE_URL</code> and <code>AI_MODEL</code> for a
+            local server such as Ollama.
+          </p>
+        )}
+        {ai.state === "invalid" && <p className="text-warn wrap-anywhere">{ai.error}</p>}
+        {ai.state === "ready" && (
+          <>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+              {[["Provider", ai.label], ["Recipe model", ai.recipeModel], ["Matcher model", ai.matcherModel]].map(([name, value]) => (
+                <div key={name} className="contents">
+                  <dt className="text-text-3">{name}</dt>
+                  <dd className="text-text-1 wrap-anywhere">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <p>This is what <code>.env</code> says. The connection itself is not tested here.</p>
+          </>
+        )}
+        <p className="text-[0.8rem] text-text-3"><EnvReloadHint /></p>
+      </section>
 
       <section className="grid min-w-0 gap-3">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">

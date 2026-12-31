@@ -74,6 +74,9 @@ function resolveConfig(): AiConfig | AiNotReady {
     if (url.username || url.password) {
       return invalid("AI_BASE_URL must not contain a username or password. Put the key in AI_API_KEY instead.");
     }
+    if (/\/chat\/completions\/*$/i.test(url.pathname)) {
+      return invalid("AI_BASE_URL must be only the API base prefix, such as http://127.0.0.1:11434/v1, without /chat/completions at the end.");
+    }
     if (!recipeModel) return invalid("AI_BASE_URL needs a model name. Set AI_MODEL in .env to a model your server offers.");
     const mode = OUTPUT_MODES.find((m) => m === (setting("AI_OUTPUT_MODE").toLowerCase() || "auto"));
     if (!mode) return invalid(`AI_OUTPUT_MODE in .env is not valid. Use one of: ${OUTPUT_MODES.join(", ")}.`);
@@ -140,7 +143,12 @@ export function toProviderJsonSchema(zodSchema: z.ZodType, provider: AiProvider)
 class ProviderError extends Error {
   /** The server said it does not know the response format we asked for. */
   formatUnsupported = false;
+  /** The server refused max_tokens and named max_completion_tokens instead. */
+  wantsCompletionTokens = false;
 }
+
+/** So that another sentence can follow a provider's message. */
+export const endSentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /** Provider text made safe to show: keys removed, one line, short. */
 function safeText(text: string): string {
@@ -167,9 +175,13 @@ function upstreamError(json: unknown): { message: string; about: string } {
 
 // Both halves must match, so a bad model or a too long prompt is not mistaken
 // for a server without this response format.
-const NAMES_FORMAT = /response[ _]format|json_schema/i;
+const NAMES_FORMAT = /response[ _]format|json_schema|json_object/i;
 const SAYS_UNSUPPORTED =
   /unsupported|(?:not|n't) (?:currently )?support|unavailable|not (?:available|allowed|permitted|implemented)|unknown|unrecogni[sz]ed|unexpected|extra inputs|must be (?:one of|'|")|should be '/i;
+
+/** Servers for newer models take max_completion_tokens only, and say so. */
+const wantsCompletionTokens = (about: string) =>
+  /\bmax_tokens\b/i.test(about) && /\bmax_completion_tokens\b/i.test(about) && (SAYS_UNSUPPORTED.test(about) || /invalid/i.test(about));
 
 type Call = { config: AiConfig; model: string; name: string; system: string; user: string; schema: JsonSchema; maxTokens: number; send: Send };
 type Send = (url: string, headers: Record<string, string>, body: unknown) => Promise<unknown>;
@@ -212,9 +224,11 @@ function sender(config: AiConfig, timeoutMs: number, fetchImpl: typeof fetch): S
     // Some gateways report a failure with status 200.
     if (!res.ok || (json as ErrorBody | null | undefined)?.error) {
       const hint = config.baseUrl && res.status === 404 ? "Check AI_BASE_URL, including its API prefix such as /v1." : "";
-      const detail = safeText(message) || hint;
+      const said = safeText(message);
+      const detail = said && hint ? `${endSentence(said)} ${hint}` : said || hint;
       const error = new ProviderError(`${label} returned an error (HTTP ${res.status})${detail ? `: ${detail}` : "."}`);
       error.formatUnsupported = res.status === 400 && NAMES_FORMAT.test(about) && SAYS_UNSUPPORTED.test(about);
+      error.wantsCompletionTokens = res.status === 400 && wantsCompletionTokens(about);
       throw error;
     }
     if (typeof json !== "object" || json === null) throw new ProviderError(`${label} sent a reply that is not JSON.`);
@@ -303,8 +317,12 @@ async function askGemini({ config, model, system, user, schema, maxTokens, send 
   return (candidate?.content?.parts ?? []).map((p) => (typeof p.text === "string" && !p.thought ? p.text : "")).join("");
 }
 
+const MAX_COMPATIBLE_REQUESTS = 3;
+
 async function askCompatible({ config, model, name, system, user, schema, maxTokens, send }: Call): Promise<string> {
-  const ask = async (mode: Exclude<OutputMode, "auto">) => {
+  let mode = config.outputMode === "auto" ? "json_schema" : config.outputMode;
+  let tokenParam: "max_tokens" | "max_completion_tokens" = "max_tokens";
+  const ask = async () => {
     const instructions =
       mode === "json_schema"
         ? ""
@@ -315,7 +333,7 @@ async function askCompatible({ config, model, name, system, user, schema, maxTok
       config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {},
       {
         model,
-        max_tokens: maxTokens,
+        [tokenParam]: maxTokens,
         messages: chatMessages(system + instructions, user),
         ...(mode === "json_schema" && { response_format: strictFormat(name, schema) }),
         ...(mode === "json_object" && { response_format: { type: "json_object" } }),
@@ -326,12 +344,25 @@ async function askCompatible({ config, model, name, system, user, schema, maxTok
     return text.match(/^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i)?.[1] ?? text;
   };
 
-  if (config.outputMode !== "auto") return ask(config.outputMode);
-  try {
-    return await ask("json_schema");
-  } catch (err) {
-    if (err instanceof ProviderError && err.formatUnsupported) return ask("json_object");
-    throw err;
+  // Each setting is corrected at most once and then kept, so a refused one is
+  // never sent again. All requests share the deadline inside `send`.
+  for (let request = 1; ; request++) {
+    try {
+      return await ask();
+    } catch (err) {
+      if (!(err instanceof ProviderError)) throw err;
+      const mayRetry = request < MAX_COMPATIBLE_REQUESTS;
+      if (mayRetry && err.wantsCompletionTokens && tokenParam === "max_tokens") {
+        tokenParam = "max_completion_tokens";
+      } else if (mayRetry && err.formatUnsupported && config.outputMode === "auto" && mode === "json_schema") {
+        mode = "json_object";
+      } else {
+        if (err.formatUnsupported && config.outputMode === "auto") {
+          err.message = `${endSentence(err.message)} Try setting AI_OUTPUT_MODE=prompt in .env.`;
+        }
+        throw err;
+      }
+    }
   }
 }
 

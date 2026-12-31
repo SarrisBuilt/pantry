@@ -291,6 +291,53 @@ test("the store finder links only the same product, and never names the item aft
   assert.deepEqual(other.results, [{ storeId: 9, noExact: true }]);
 });
 
+const TARGETS = ["costco", "publix", "target", "kroger"].map((slug, i) => ({ storeId: i + 2, slug }));
+/** The product is priced at every store but these, whose searches find nothing. */
+const missingAt = (...slugs) => {
+  redirects = (url) => (slugs.some((s) => url.includes(`retailerSlug=${s}`)) ? ["https://www.instacart.com/products/222-other"] : []);
+  shop = { h1: "Whole Milk, 1 gal", get read() { return contacted.at(-1).includes("/search/") ? [] : PRICED; } };
+};
+const visited = () => contacted.filter((url) => !url.includes("/222-")).map((url) => url.match(/retailerSlug=(\w+)|store\/(\w+\/search\/.*)/).slice(1).find(Boolean));
+const describing = (describe) => bot.findAcrossStores({ url: MILK, name: "Milk", slug: "aldi", describe }, TARGETS);
+const outcome = (results) => results.map((r) => [r.storeId, r.exact ? "exact" : r.noExact ? "noExact" : r.candidates ? "searched" : r.error]);
+
+test("a failed AI description still leaves every store its exact-ID check", async () => {
+  for (const [thrown, aiError] of [[new Error("model overloaded"), "model overloaded"], ["just text", "just text"]]) {
+    contacted = [];
+    missingAt("costco", "target");
+    let calls = 0;
+    const out = await describing(async () => { calls++; throw thrown; });
+    assert.equal(calls, 1, "a failed description is not tried again");
+    assert.equal(out.aiError, aiError);
+    assert.deepEqual(out.source, { priceCents: 349, inStock: true, title: "Whole Milk, 1 gal" });
+    assert.deepEqual(outcome(out.results), [[2, "noExact"], [3, "exact"], [4, "noExact"], [5, "exact"]]);
+    assert.deepEqual(out.results[1].exact, { url: "https://www.instacart.com/products/111-whole-milk-1-gal?retailerSlug=publix", priceCents: 349, inStock: true });
+    assert.deepEqual(visited(), ["aldi", "costco", "publix", "target", "kroger"], "every store is checked and none is searched");
+  }
+});
+
+test("the AI describes the product only once a store lacks it, and at most once", async () => {
+  const seen = [];
+  const describe = async (title) => { seen.push([title, visited().at(-1)]); return "whole milk"; };
+  missingAt();
+  const all = await describing(describe);
+  assert.deepEqual(outcome(all.results).map(([, what]) => what), ["exact", "exact", "exact", "exact"]);
+  assert.equal("aiError" in all, false);
+  assert.deepEqual(seen, []);
+
+  contacted = [];
+  missingAt("publix", "kroger");
+  const some = await describing(describe);
+  assert.deepEqual(outcome(some.results), [[2, "exact"], [3, "searched"], [4, "exact"], [5, "searched"]]);
+  assert.deepEqual(seen, [["Whole Milk, 1 gal", "publix"]]);
+  assert.deepEqual(visited(), ["aldi", "costco", "publix", "publix/search/whole%20milk", "target", "kroger", "kroger/search/whole%20milk"]);
+});
+
+test("an expired session during the description still ends the run", async () => {
+  missingAt("costco");
+  await assert.rejects(describing(async () => { throw Object.assign(new Error("log in"), { code: "NEEDS_AUTH" }); }), { code: "NEEDS_AUTH" });
+});
+
 test("cancelling stops before the next item and reports what was tried", async () => {
   const lines = ["Milk", "Eggs", "Rice"].map((name) => ({ name, qty: 1, externalRef: "https://evil.example/" }));
   let asked = 0;

@@ -159,7 +159,7 @@ const updateItem = z.object({
 });
 
 // Edit an item's name, quantity and restock cadence. Store links live in their
-// own per-store rows (saveMappingAction) — an item can be buyable at several
+// own per-store rows (saveMappingAction): an item can be buyable at several
 // stores at once and the optimizer picks the cheapest at build time.
 export async function updateItemAction(formData: FormData) {
   const { householdId } = await requireSession();

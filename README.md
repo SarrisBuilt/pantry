@@ -118,9 +118,45 @@ Pantry talks directly to whichever provider you choose using Node 24's built-in 
 | **Anthropic** | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` / `claude-haiku-4-5` | Direct Anthropic API rates |
 
 - Override models per task with `AI_MODEL` (both), `AI_RECIPE_MODEL`, or `AI_MATCHER_MODEL`.
-- For `AI_BASE_URL`, include the API prefix (usually `/v1`, e.g. `http://127.0.0.1:11434/v1` for local Ollama or `https://openrouter.ai/api/v1` for OpenRouter). With Docker, `127.0.0.1` is inside the container, so use your host's LAN IP.
-- `AI_OUTPUT_MODE` (for `AI_BASE_URL` only) defaults to `auto` (`json_schema` first, falling back once to `json_object` if unsupported); you can also set `json_schema`, `json_object`, or `prompt`.
+- For `AI_BASE_URL`, include the API prefix (usually `/v1`, e.g. `http://127.0.0.1:11434/v1` for local Ollama or `https://openrouter.ai/api/v1` for OpenRouter) and leave off `/chat/completions`. With Docker, use `http://host.docker.internal:11434/v1` for a server on the same machine (see [Local models with Docker](#local-models-with-docker)).
+- `AI_OUTPUT_MODE` (for `AI_BASE_URL` only) defaults to `auto` (`json_schema` first, falling back once to `json_object` if unsupported); you can also set `json_schema`, `json_object`, or `prompt`. Use `prompt` if your server refuses both formats.
+- **Stores & settings** shows which provider and models Pantry read from `.env` (it does not test the connection).
+- After editing `.env`, restart the app (local Node) or recreate its container (Docker); a plain `docker compose restart` keeps the old settings:
+
+  ```bash
+  docker compose up -d --no-deps --force-recreate app
+  ```
+
 - Always set a monthly spend cap in your cloud provider's billing console.
+
+### Local models with Docker
+
+Inside a container, `127.0.0.1` is the container itself. Point Pantry at the host instead (`docker-compose.yml` maps the name on Linux through `extra_hosts`; Docker Desktop has it built in):
+
+```env
+AI_BASE_URL=http://host.docker.internal:11434/v1
+AI_MODEL=llama3.1
+```
+
+**The model server must also listen where Docker can reach it.** Ollama and LM Studio listen on the host's `127.0.0.1` by default, so containers cannot reach them until you bind them to a Docker-reachable interface. (Some Docker Desktop versions forward to the host's `127.0.0.1` on their own; try it before changing anything there.) These servers normally have no password, so do not open them to your whole network.
+
+**Ollama on Linux:** bind it to the Docker bridge gateway, which containers can reach and other machines on your LAN normally cannot. It is usually `172.17.0.1`; check with `ip -4 addr show docker0`. For the systemd service, run `sudo systemctl edit ollama.service` and add:
+
+```ini
+[Service]
+Environment="OLLAMA_HOST=172.17.0.1:11434"
+```
+
+Then restart it and pull the model before first use (the `ollama` command needs the new address too):
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl restart ollama
+OLLAMA_HOST=172.17.0.1:11434 ollama pull llama3.1
+```
+
+- **Firewall on the host:** if it blocks incoming traffic, allow the port only on Pantry's own Docker bridge interface and subnet (never a broad private range like `172.16.0.0/12`, which can overlap LAN or VPN networks). Find Pantry's Compose network with `docker network ls` (usually `<folder>_default`), inspect its ID and subnet with `docker network inspect <network> --format 'br-{{slice .Id 0 12}} {{(index .IPAM.Config 0).Subnet}}'`, and allow only that pair: `sudo ufw allow in on <bridge> from <subnet> to any port 11434 proto tcp`.
+- **If you bind to `0.0.0.0` instead:** add that same interface-and-subnet rule and deny port `11434` on all other interfaces so LAN and VPN clients cannot reach it.
+- **LM Studio:** its **Serve on Local Network** option listens beyond `127.0.0.1` (making it reachable to other devices on your network unless firewalled). Restrict its port to Pantry's Docker bridge interface and subnet in the same way, load the model first, and put the port LM Studio shows into `AI_BASE_URL`.
 
 ---
 
@@ -188,7 +224,7 @@ Real environment variables always override `.env`.
 | `HOUSEHOLD_ID`, `SEED_HOUSEHOLD_NAME`, `SEED_OWNER_EMAIL` | `1`, `My Household`, `owner@example.com` | Single household seeded once on first init. |
 | `AI_PROVIDER` | *(auto)* | Optional: `anthropic`, `openai`, `gemini`, or `openai-compatible` (required if multiple keys/URLs are set). |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | *(empty)* | Set one cloud provider key to enable optional AI recipes and close-match search. |
-| `AI_BASE_URL`, `AI_API_KEY`, `AI_OUTPUT_MODE` | *(empty)*, *(empty)*, `auto` | OpenAI-compatible endpoint (e.g. `http://127.0.0.1:11434/v1` for Ollama) + optional key + output mode (`auto`, `json_schema`, `json_object`, `prompt`). |
+| `AI_BASE_URL`, `AI_API_KEY`, `AI_OUTPUT_MODE` | *(empty)*, *(empty)*, `auto` | OpenAI-compatible API prefix (e.g. `http://127.0.0.1:11434/v1` for Ollama, or `http://host.docker.internal:11434/v1` from Docker) + optional key + output mode (`auto`, `json_schema`, `json_object`, `prompt`). |
 | `AI_MODEL`, `AI_RECIPE_MODEL`, `AI_MATCHER_MODEL` | *(provider default)* | Optional model overrides (`AI_MODEL` or `AI_RECIPE_MODEL` required with `AI_BASE_URL`). |
 | `CRON_SECRET` | *(empty)* | Enables `POST /api/cron/scout` (`x-cron-secret` header) for overnight price refreshes. |
 | `DATA_DIR` | `./data` | Storage folder for Instacart browser profile, lock, and optional diag screenshots. |
@@ -215,7 +251,7 @@ git pull && docker compose up -d --build
 ## Development & Tests
 
 ```bash
-# 124 unit, provider-adapter, real-Chromium navigation-guard, and multi-process lock tests (no DB or API key, $0)
+# Unit, provider-adapter, real-Chromium navigation-guard, and multi-process lock tests (no DB or API key, $0)
 npm test
 
 # Lint and production build

@@ -161,6 +161,27 @@ test("AI_BASE_URL with a ? or #, even a bare trailing one, is refused before any
   }
 });
 
+test("AI_BASE_URL with the /chat/completions path is refused before any request", async () => {
+  for (const url of ["http://127.0.0.1:11434/v1/chat/completions", "https://host/v1/Chat/Completions//", "http://host/chat/completions/"]) {
+    const error = invalidError({ AI_BASE_URL: url, AI_MODEL: "m" });
+    assert.match(error, /only the API base prefix, such as http:\/\/127\.0\.0\.1:11434\/v1, without \/chat\/completions/, url);
+    const { impl, sent } = fakeFetch();
+    assert.equal(await failure(ask(impl)), error);
+    assert.equal(sent.length, 0, url);
+  }
+  assert.equal(models({ AI_BASE_URL: "http://host/chat/completions/v1", AI_MODEL: "m" })[0], "openai-compatible");
+});
+
+test("a 404 from a compatible server points at the prefix, whatever the server said", async () => {
+  const hint = "Check AI_BASE_URL, including its API prefix such as /v1.";
+  const shown = (body: unknown) => failure(ask(fakeFetch({ status: 404, body }).impl));
+  setEnv(LOCAL);
+  assert.equal(await shown({ error: { message: "Not Found" } }), `OpenAI-compatible server returned an error (HTTP 404): Not Found. ${hint}`);
+  assert.equal(await shown("404 page not found"), `OpenAI-compatible server returned an error (HTTP 404): ${hint}`);
+  setEnv(ENV.openai);
+  assert.equal(await shown({ error: { message: "Not Found" } }), "OpenAI returned an error (HTTP 404): Not Found");
+});
+
 test("a compatible server needs a recipe model and a valid output mode", () => {
   const { AI_BASE_URL } = LOCAL;
   assert.match(invalidError({ AI_BASE_URL }), /Set AI_MODEL/);
@@ -395,9 +416,85 @@ test("auto falls back to json_object once when the format is unsupported", async
     assert.match(sent[1].body.messages[0].content, /^SYS\n\n.*JSON schema:\n\{"type":"object"/s);
     assert.equal(sent[1].init.redirect, "error");
   }
-  const twice = fakeFetch(refusals[0], refusals[0]);
+});
+
+test("auto gives up after both formats and names the prompt mode", async () => {
+  setEnv(LOCAL);
+  for (const second of ["json_object is not supported", "'response_format.type' must be 'json_schema' or 'text'"]) {
+    const { impl, sent } = fakeFetch(unsupported("json_schema is not supported"), unsupported(second));
+    assert.equal(
+      await failure(ask(impl)),
+      `OpenAI-compatible server returned an error (HTTP 400): ${second}. Try setting AI_OUTPUT_MODE=prompt in .env.`,
+    );
+    assert.deepEqual(sent.map((s) => s.body.response_format.type), ["json_schema", "json_object"]);
+  }
+  // Another kind of failure is no reason to change the mode.
+  const other = fakeFetch(unsupported("json_schema is not supported"), { status: 500, body: { error: { message: "out of memory" } } });
+  assert.match(await failure(ask(other.impl)), /HTTP 500\): out of memory$/);
+});
+
+const TOKENS = unsupported("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", {
+  param: "max_tokens", code: "unsupported_parameter",
+});
+/** Which token setting and format each request used. */
+const shapes = (sent: Sent[]) =>
+  sent.map(({ body }) => [...["max_tokens", "max_completion_tokens"].filter((k) => k in body), body.response_format?.type ?? "none"].join(" "));
+
+test("max_tokens is swapped for max_completion_tokens once, in every mode", async () => {
+  for (const [mode, format] of [["auto", "json_schema"], ["json_schema", "json_schema"], ["json_object", "json_object"], ["prompt", "none"]]) {
+    setEnv({ ...LOCAL, AI_OUTPUT_MODE: mode });
+    const { impl, sent } = fakeFetch(TOKENS, chat('{"ok":true}'));
+    assert.deepEqual(await ask(impl), { ok: true }, mode);
+    assert.deepEqual(shapes(sent), [`max_tokens ${format}`, `max_completion_tokens ${format}`]);
+    assert.equal(sent[1].body.max_completion_tokens, 123);
+  }
+  setEnv(LOCAL);
+  const twice = fakeFetch(TOKENS, TOKENS);
   assert.match(await failure(ask(twice.impl)), /HTTP 400/);
   assert.equal(twice.sent.length, 2);
+  const others = [
+    unsupported("max_tokens is too large: 4000"),
+    unsupported("max_tokens is not supported"),
+    unsupported("max_completion_tokens is not supported"),
+    unsupported("max_tokens and max_completion_tokens add up to 4096"),
+    { ...TOKENS, status: 422 },
+  ];
+  for (const reply of others) {
+    const { impl, sent } = fakeFetch(reply);
+    await failure(ask(impl));
+    assert.equal(sent.length, 1, JSON.stringify(reply));
+  }
+});
+
+test("both corrections together take three requests at most, on one deadline", async (t) => {
+  setEnv(LOCAL);
+  const budgets: number[] = [];
+  const realTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    budgets.push(ms);
+    return realTimeout.call(AbortSignal, ms);
+  });
+  const FORMAT = unsupported("json_schema is not supported");
+  const slow = (impl: typeof fetch) =>
+    (async (url: string, init: RequestInit) => {
+      await new Promise((r) => setTimeout(r, 60));
+      return impl(url, init);
+    }) as typeof fetch;
+
+  const tokensFirst = fakeFetch(TOKENS, FORMAT, chat('{"ok":true}'));
+  assert.deepEqual(await ask(slow(tokensFirst.impl), { timeoutMs: 5_000 }), { ok: true });
+  assert.deepEqual(shapes(tokensFirst.sent), ["max_tokens json_schema", "max_completion_tokens json_schema", "max_completion_tokens json_object"]);
+  assert.equal(budgets.length, 3);
+  assert.equal(budgets[0], 5_000);
+  assert.ok(budgets[1] <= 4_950 && budgets[2] <= budgets[1] - 50, `budgets: ${budgets}`);
+
+  const formatFirst = fakeFetch(FORMAT, TOKENS, chat('{"ok":true}'));
+  assert.deepEqual(await ask(formatFirst.impl), { ok: true });
+  assert.deepEqual(shapes(formatFirst.sent), ["max_tokens json_schema", "max_tokens json_object", "max_completion_tokens json_object"]);
+
+  const never = fakeFetch(TOKENS, FORMAT, unsupported("json_object is not supported"));
+  assert.match(await failure(ask(never.impl)), /AI_OUTPUT_MODE=prompt/);
+  assert.equal(never.sent.length, 3);
 });
 
 test("auto does not retry anything else", async () => {

@@ -1,7 +1,7 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { generateStructuredJson, getAiStatus, isAiConfigured } from "@/lib/ai";
+import { endSentence, generateStructuredJson, getAiStatus, isAiConfigured } from "@/lib/ai";
 import { botErrorMessage } from "@/lib/bot-errors";
 import { CATEGORY_ORDER } from "@/lib/categories";
 import { parseInstacartProductUrl } from "@/lib/instacart-url";
@@ -19,6 +19,7 @@ import { startProgress, updateProgress, endProgress, isCancelRequested, acquireB
 //    a different or unreadable size becomes a suggestion to accept or dismiss.
 //  - Without an AI provider only the first step runs: it needs no AI. Stores
 //    that would have needed a search are reported, with how to turn that on.
+//    The same goes for an AI call that fails: exact matches are still saved.
 // Writes are insert-only: a store already linked (by hand or earlier) is never
 // overwritten, even if it was linked while the browser was busy.
 
@@ -31,8 +32,10 @@ export type FindSummary = {
   suggested: string[];
   none: string[];
   failed: string[];
-  // Stores without the exact product that were not searched: no AI provider.
+  // Stores without the exact product and without a close match, because there is
+  // no AI provider or because it failed (then aiError says why).
   needsAi: string[];
+  aiError?: string | null;
   cancelled: boolean;
   // The pasted (source) link's own store, priced on the same run.
   sourcePriced?: { label: string; priceCents: number } | null;
@@ -156,7 +159,7 @@ export async function findMatchesForItem(
   const knownName = item.name === placeholderName && !slugTitle ? "" : item.name;
   let sourceTitle = slugTitle ?? item.name;
   let desc = null as z.infer<typeof DescribeSchema> | null;
-  // Called by the bot once the source page is open: a link without words in
+  // Called by the bot when a store lacks the exact product: a link without words in
   // it (".../products/24621248") is described from the page's own title.
   const describe = async (pageTitle: string) => {
     if (!slugTitle && pageTitle) sourceTitle = pageTitle.slice(0, 160);
@@ -171,20 +174,39 @@ export async function findMatchesForItem(
     { url: source.externalRef, name: knownName, slug: source.store.slug, describe },
     targets,
     { onProgress: opts.onProgress, isCancelled: opts.isCancelled, exactOnly: !useAi },
-  )) as { source: { priceCents?: number; inStock?: boolean; title: string; error?: string }; results: BotResult[] };
+  )) as { source: { priceCents?: number; inStock?: boolean; title: string; error?: string }; results: BotResult[]; aiError?: string };
   const results = bot.results;
   if (opts.isCancelled?.()) sum.cancelled = true;
   if (!slugTitle && bot.source.title) sourceTitle = bot.source.title.slice(0, 160);
 
   if (bot.source.error) sum.sourceFailed = source.store.label;
+  if (bot.aiError) sum.aiError = bot.aiError;
+
+  // Every store had the exact product, so the bot needed no description. An item
+  // pasted as a link still gets its name and aisle from one, unless nothing at
+  // all is known about the product.
+  const wantsNaming = opts.autoName && (item.name === placeholderName || !item.category) && sourceTitle !== PLACEHOLDER_NAME;
+  if (wantsNaming && useAi && !desc && !sum.aiError && !sum.cancelled) {
+    try {
+      await describe(bot.source.title);
+    } catch (err) {
+      sum.aiError = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   const toPick = results
     .filter((r) => r.candidates && r.candidates.length > 0)
     .map((r) => ({ storeId: r.storeId, label: labelOf.get(r.storeId) ?? "?", candidates: r.candidates! }));
   let picks: z.infer<typeof PickSchema>["picks"] = [];
+  const unpicked = new Set<number>();
   if (toPick.length > 0 && !sum.cancelled) {
     opts.onProgress?.({ detail: "comparing search results" });
-    picks = await pickClosest(sourceTitle, toPick);
+    try {
+      picks = await pickClosest(sourceTitle, toPick);
+    } catch (err) {
+      sum.aiError = err instanceof Error ? err.message : String(err);
+      for (const s of toPick) unpicked.add(s.storeId);
+    }
   }
 
   // Cancelled at any point: save nothing from this run.
@@ -203,7 +225,7 @@ export async function findMatchesForItem(
       sum.failed.push(label);
       continue;
     }
-    if (r.noExact) {
+    if (r.noExact || unpicked.has(r.storeId)) {
       sum.needsAi.push(label);
       continue;
     }
@@ -325,11 +347,12 @@ export function summaryLine(s: FindSummary): string {
     parts.push("every store already has a link");
   const line = parts.join("; ");
   const ai = getAiStatus();
-  const hint =
-    ai.state === "invalid"
+  const hint = s.aiError
+    ? `AI ${s.needsAi.length ? "close matching" : "auto-naming"} failed: ${endSentence(s.aiError)}`
+    : ai.state === "invalid"
       ? ai.error
       : "Configure an AI provider in .env (Anthropic, OpenAI, Gemini, or local Ollama) to enable AI cross-store matching.";
-  return line.charAt(0).toUpperCase() + line.slice(1) + "." + (s.needsAi.length ? ` ${hint}` : "");
+  return line.charAt(0).toUpperCase() + line.slice(1) + "." + (s.aiError || s.needsAi.length ? ` ${hint}` : "");
 }
 
 // Last result per item, shown in its row. In memory: a restart forgets it,

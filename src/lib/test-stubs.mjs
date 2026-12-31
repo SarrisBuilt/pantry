@@ -29,5 +29,6 @@ export const FAKE_TENANT = "export const withHouseholdScope = (_id, fn) => fn(gl
 /** Stub for the browser engine: each function is looked up on globalThis.fakeBot. */
 export const FAKE_BOT = `
   const call = (name) => (...args) => globalThis.fakeBot[name](...args);
-  export const stageCart = call("stageCart"), stageCartsParallel = call("stageCartsParallel"), inspectCart = call("inspectCart");
+  export const stageCart = call("stageCart"), stageCartsParallel = call("stageCartsParallel"), inspectCart = call("inspectCart"),
+    findAcrossStores = call("findAcrossStores");
 `;

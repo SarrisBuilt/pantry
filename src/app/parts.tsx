@@ -38,6 +38,16 @@ export function Kpi({ label, value, tone = "text-text-1" }: { label: string; val
   );
 }
 
+/** How to make the app read an edited .env. */
+export function EnvReloadHint() {
+  return (
+    <>
+      To load a change to <code>.env</code>, restart the app (local Node) or run{" "}
+      <code>docker compose up -d --no-deps --force-recreate app</code> (Docker).
+    </>
+  );
+}
+
 const TONES = {
   brand: { border: "border-brand-line", badge: "border-brand-line bg-brand-lo text-brand" },
   warn: { border: "border-warn-line", badge: "border-warn-line bg-warn-lo text-warn" },
