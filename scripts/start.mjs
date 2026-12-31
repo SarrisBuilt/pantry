@@ -3,6 +3,8 @@
 // on this machine only unless HOST says otherwise.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import path from "node:path";
+import { cleanDeadJobDirs } from "../src/lib/cli-exec.ts";
 import { loadEnv, ROOT } from "./load-env.mjs";
 
 // The files Next itself reads in production, in its order.
@@ -15,6 +17,12 @@ if (process.env.DATABASE_URL) {
       "\n  npm run db:init reads it. It is being withheld from the server for this run.\n",
   );
 }
+
+// What an AI CLI left behind when the last server was killed. Not worth refusing
+// to start for.
+await cleanDeadJobDirs(path.resolve(ROOT, process.env.DATA_DIR || "data")).catch((err) => {
+  console.error("  Could not clear old AI job folders:", err.message);
+});
 
 const host = process.env.HOST || "127.0.0.1";
 const port = process.env.PORT || "3008";

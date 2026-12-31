@@ -1,5 +1,6 @@
+import Link from "next/link";
 import { ChevronRight, KeyRound, TriangleAlert, Users } from "lucide-react";
-import { getAiStatus } from "@/lib/ai";
+import { aiForHousehold } from "@/lib/ai-prefs";
 import { requireSession } from "@/lib/auth";
 import { describeHousehold, readMealProfile } from "@/lib/meal-profile";
 import { withHouseholdScope } from "@/lib/tenant";
@@ -25,11 +26,10 @@ export default async function RecipesPage() {
     });
     const favoriteCount = await tx.recipe.count({ where: { favorite: true } });
     const inventoryCount = await tx.item.count({ where: { onHand: { gt: 0 } } });
-    return { isSet: household.mealProfile !== null, profile: readMealProfile(household.mealProfile), suggestions, favoriteCount, inventoryCount };
+    return { aiStatus: aiForHousehold(household.aiPrefs), isSet: household.mealProfile !== null, profile: readMealProfile(household.mealProfile), suggestions, favoriteCount, inventoryCount };
   });
-  const { profile } = data;
+  const { profile, aiStatus } = data;
   const who = describeHousehold(profile);
-  const aiStatus = getAiStatus();
 
   const texts: [name: "kidAges" | "allergies" | "dietaryNotes" | "dislikes" | "likes" | "adultPreferences", label: string, example: string][] = [
     ["allergies", "Allergies (never used)", "peanuts, shellfish"],
@@ -53,7 +53,9 @@ export default async function RecipesPage() {
           <p>
             Set <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code> or <code>GEMINI_API_KEY</code> in <code>.env</code>,
             or point <code>AI_BASE_URL</code> at a local OpenAI-compatible server such as Ollama. With a key, requests are
-            billed to your own account. Everything else in Pantry works without it.
+            billed to your own account. Or set <code>AI_PROVIDER</code> to <code>agy</code>, <code>claude</code> or{" "}
+            <code>codex</code> to use a subscription CLI you are signed in to on this machine (local Node, not Docker).
+            Everything else in Pantry works without AI.
           </p>
           <p className="mt-2"><EnvReloadHint /></p>
         </Callout>
@@ -65,10 +67,19 @@ export default async function RecipesPage() {
         </Callout>
       )}
 
+      {aiStatus.state === "unavailable" && (
+        <Callout tone="warn" icon={TriangleAlert} title="Pick an AI mode to go on">
+          <p>{aiStatus.error} Nothing is sent until then.</p>
+          <p className="mt-2"><Link href="/settings" className="underline">Open Stores & settings</Link></p>
+        </Callout>
+      )}
+
       <section className="grid gap-3">
-        <GenerateButton enabled={aiStatus.state === "ready"} />
+        <GenerateButton ai={aiStatus.state === "ready" ? aiStatus : null} />
         {aiStatus.state === "ready" && (
-          <p className="text-[0.8rem] text-text-3 wrap-anywhere">Using {aiStatus.label} ({aiStatus.recipeModel})</p>
+          <p className="text-[0.8rem] text-text-3 wrap-anywhere">
+            Using {aiStatus.label}. The model picked here is for one batch; <Link href="/settings" className="underline">Stores & settings</Link> has the default.
+          </p>
         )}
         <p className="text-[0.8rem] text-text-3">Each batch replaces this list. Favorites and ratings are kept, and shape the next batch.</p>
       </section>

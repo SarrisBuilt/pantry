@@ -1,8 +1,12 @@
 // The AI layer against a fake fetch: no network, no keys, no bill.
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { z } from "zod";
-import { generateStructuredJson, getAiStatus, isAiConfigured, toProviderJsonSchema, type AiProvider } from "./ai.ts";
+import { generateStructuredJson, getAiStatus, isAiConfigured, toProviderJsonSchema, type AiProvider as AnyProvider } from "./ai.ts";
+import type { CliProvider } from "./cli-providers.ts";
 import { FAKE_TENANT, stubModules } from "./test-stubs.mjs";
 
 stubModules({ "@/lib/tenant": FAKE_TENANT, "@prisma/client": "export const Prisma = {}" });
@@ -10,9 +14,13 @@ const { recipeBatch, generateRecipes } = await import("./recipes.ts");
 const { DescribeSchema, PickSchema, describeProduct, pickClosest, summaryLine } = await import("./find-matches.ts");
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/** The ones reached over HTTP. What the CLIs do is in cli.test.ts. */
+type AiProvider = Exclude<AnyProvider, CliProvider>;
 const SETTINGS = [
   "AI_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "AI_BASE_URL", "AI_API_KEY", "AI_OUTPUT_MODE",
   "AI_MODEL", "AI_RECIPE_MODEL", "AI_MATCHER_MODEL", "RECIPE_MODEL", "MATCHER_MODEL",
+  "AI_MODELS", "AI_MODE", "AI_SUB_PROVIDER", "AI_SUB_MODEL", "AI_SUB_RECIPE_MODEL", "AI_SUB_MATCHER_MODEL", "AI_SUB_MODELS",
+  "AGY_BIN", "CLAUDE_BIN", "CODEX_BIN", "AGY_QUOTA_RESERVE", "AGY_REQUIRE_TIER",
 ];
 const saved = { ...process.env };
 const realFetch = globalThis.fetch;
@@ -99,9 +107,11 @@ test("nothing set is disabled, not an error", async () => {
 
 test("each provider is detected from its own setting, with its defaults", () => {
   setEnv(ENV.anthropic);
-  assert.deepEqual(getAiStatus(), {
-    state: "ready", provider: "anthropic", label: "Anthropic", recipeModel: "claude-sonnet-4-6", matcherModel: "claude-haiku-4-5",
-  });
+  const choice = {
+    key: "api:anthropic", mode: "api", provider: "anthropic", label: "Anthropic", recipeModel: "claude-sonnet-4-6", matcherModel: "claude-haiku-4-5",
+    models: ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5"],
+  };
+  assert.deepEqual(getAiStatus(), { state: "ready", ...choice, choices: [choice] });
   assert.equal(isAiConfigured(), true);
   assert.deepEqual(models(ENV.openai), ["openai", "gpt-6-luna", "gpt-6-luna"]);
   assert.deepEqual(models(ENV.gemini), ["gemini", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]);
@@ -123,7 +133,7 @@ test("two providers without AI_PROVIDER is refused, and AI_PROVIDER picks one", 
 });
 
 test("an unknown AI_PROVIDER is refused without repeating it", () => {
-  for (const bad of ["sk-pasted-in-the-wrong-line", "constructor", "claude"]) {
+  for (const bad of ["sk-pasted-in-the-wrong-line", "constructor", "grok"]) {
     const error = invalidError({ ...ENV.anthropic, AI_PROVIDER: bad });
     assert.match(error, /AI_PROVIDER/);
     assert.ok(!error.includes(bad));
@@ -204,6 +214,138 @@ test("model precedence", () => {
     assert.deepEqual(models({ ...ENV[p], AI_MODEL: "", AI_RECIPE_MODEL: "r", AI_MATCHER_MODEL: "m" }), [p, "r", "m"]);
   }
   assert.deepEqual(models({ ...LOCAL, AI_MODEL: "", AI_RECIPE_MODEL: "r" }), ["openai-compatible", "r", "r"]);
+});
+
+// ---------------------------------------------------------------------------
+// Subscription CLIs, alone and next to an API provider
+
+const ALL_KEYS = { ...ENV.anthropic, ...ENV.openai, ...ENV.gemini, AI_API_KEY: KEYS.compatible };
+/** The active choice, and the key of every one that is set up. */
+const chosen = (env: Record<string, string>) => {
+  setEnv(env);
+  const s = getAiStatus();
+  assert.ok(s.state === "ready", JSON.stringify(s));
+  return { ...s, keys: s.choices.map((c) => c.key) };
+};
+
+test("a CLI in AI_PROVIDER means subscription only, whatever keys are set", () => {
+  const cases = [
+    ["agy", ["agy", "Antigravity"], "Gemini Helium (High)"], ["claude", ["claude", "claude-cli"], "sonnet"], ["codex", ["codex", " CODEX-CLI "], "gpt-6-astra"],
+  ] as const;
+  for (const [provider, names, model] of cases) {
+    for (const AI_PROVIDER of names) {
+      const c = chosen({ ...ALL_KEYS, AI_PROVIDER });
+      assert.deepEqual([c.keys, c.mode, c.provider, c.recipeModel, c.matcherModel], [[`subscription:${provider}`], "subscription", provider, model, model]);
+      assert.doesNotMatch(JSON.stringify(c), /-key-/);
+    }
+    assert.deepEqual(chosen({ AI_SUB_PROVIDER: provider }).keys, [`subscription:${provider}`]);
+  }
+  // Being installed, or having a path set, is not a choice.
+  setEnv({ AGY_BIN: "agy", CLAUDE_BIN: "claude", CODEX_BIN: "/usr/bin/codex" });
+  assert.deepEqual(getAiStatus(), { state: "disabled" });
+  assert.deepEqual(chosen({ ...ENV.openai, CLAUDE_BIN: "claude" }).keys, ["api:openai"]);
+});
+
+test("an API provider and a CLI side by side, and AI_MODE picks the default", () => {
+  const both = { ...ENV.openai, AI_SUB_PROVIDER: "claude" };
+  const keys = ["subscription:claude", "api:openai"];
+  // Without a choice, the one that does not bill by use.
+  assert.deepEqual([chosen(both).key, chosen(both).keys], ["subscription:claude", keys]);
+  assert.deepEqual([chosen({ ...both, AI_MODE: " API " }).key, chosen({ ...both, AI_MODE: "api" }).keys], ["api:openai", keys]);
+  assert.equal(chosen({ ...both, AI_MODE: "subscription" }).key, "subscription:claude");
+  assert.deepEqual(chosen({ ...LOCAL, AI_SUB_PROVIDER: "codex-cli" }).keys, ["subscription:codex", "api:openai-compatible"]);
+  assert.deepEqual(chosen({ ...ALL_KEYS, AI_PROVIDER: "gemini", AI_SUB_PROVIDER: "agy" }).keys, ["subscription:agy", "api:gemini"]);
+  assert.deepEqual(chosen({ ...ALL_KEYS, AI_PROVIDER: "claude", AI_SUB_PROVIDER: "claude" }).keys, ["subscription:claude"]);
+});
+
+test("a mode or a CLI that does not add up is refused", () => {
+  const both = { ...ENV.openai, AI_SUB_PROVIDER: "claude" };
+  assert.match(invalidError({ ...both, AI_MODE: "free" }), /AI_MODE in \.env must be api or subscription/);
+  assert.match(invalidError({ ...ENV.openai, AI_MODE: "subscription" }), /no subscription CLI is set up/);
+  assert.match(invalidError({ AI_PROVIDER: "claude", ...ALL_KEYS, AI_MODE: "api" }), /no API provider is set up/);
+  assert.match(invalidError({ AI_SUB_PROVIDER: "claude", AI_MODE: "api" }), /no API provider is set up/);
+  assert.match(invalidError({ AI_PROVIDER: "claude", AI_SUB_PROVIDER: "codex" }), /two different CLIs/);
+  assert.match(invalidError({ ...both, ...ENV.gemini }), /Multiple AI providers are configured \(openai, gemini\)/);
+  assert.match(invalidError({ ...both, AI_PROVIDER: "gemini" }), /GEMINI_API_KEY is empty/);
+  for (const AI_SUB_PROVIDER of ["openai", "local", "sk-pasted", "constructor"]) {
+    const error = invalidError({ ...ENV.openai, AI_SUB_PROVIDER });
+    assert.match(error, /AI_SUB_PROVIDER in \.env is not a known provider\. Use one of: agy, claude, codex\./);
+    assert.ok(!error.includes("sk-pasted"));
+  }
+});
+
+test("a program name that a shell could read as more than a name is refused", () => {
+  for (const CLAUDE_BIN of ["claude --model x", "claude;ls", "$(ls)", "`ls`", "-x", "./claude", "bin/claude", "~/claude", "cla\nude", "a|b", "a&b", 'a"b', "a*"]) {
+    assert.match(invalidError({ AI_PROVIDER: "claude", CLAUDE_BIN }), /^CLAUDE_BIN in \.env must be a program name or a full path/, CLAUDE_BIN);
+  }
+  chosen({ AI_PROVIDER: "claude", CLAUDE_BIN: "/opt/tools/claude-2.1" });
+  for (const AGY_QUOTA_RESERVE of ["x", "-0.1", "1", "3%"]) assert.match(invalidError({ AI_PROVIDER: "agy", AGY_QUOTA_RESERVE }), /AGY_QUOTA_RESERVE/);
+  assert.match(invalidError({ AI_PROVIDER: "agy", AGY_REQUIRE_TIER: "x".repeat(121) }), /AGY_REQUIRE_TIER/);
+  chosen({ AI_PROVIDER: "agy", AGY_QUOTA_RESERVE: "0" });
+  chosen({ AI_PROVIDER: "claude", AGY_QUOTA_RESERVE: "x" }); // not about this one
+});
+
+test("the models on offer: picked ones first, then the known ones, then AI_MODELS", () => {
+  const all = (env: Record<string, string>) => chosen(env).models;
+  assert.deepEqual(all({ ...ENV.openai, AI_MODEL: "mine", AI_MODELS: " extra, gpt-6-luna,, extra ,two" }), ["mine", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "extra", "two"]);
+  assert.deepEqual(all({ ...ENV.gemini }), ["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
+  assert.deepEqual(all({ ...LOCAL, AI_MATCHER_MODEL: "small", AI_MODELS: "big" }), ["llama3.1", "small", "big"]);
+  assert.deepEqual(all({ AI_PROVIDER: "agy" }), ["Gemini Helium (High)", "Gemini Helium (Medium)", "Gemini Neon (Medium)", "Gemini Neon (High)", "Gemini Carbon (Medium)"]);
+  assert.deepEqual(all({ AI_PROVIDER: "claude" }), ["sonnet", "opus", "haiku"]);
+  assert.deepEqual(all({ AI_PROVIDER: "codex" }), ["gpt-6-astra", "gpt-5.6-luna"]);
+
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `m${i}`).join();
+  assert.equal(all({ ...ENV.openai, AI_MODELS: many(17) }).length, 20);
+  assert.match(invalidError({ ...ENV.openai, AI_MODELS: many(18) }), /AI_MODELS in \.env makes the list too long.*20 models/);
+  for (const name of ["AI_MODEL", "AI_RECIPE_MODEL", "AI_MATCHER_MODEL", "AI_MODELS"]) {
+    for (const bad of ["x".repeat(121), "a\u0007b"]) {
+      const error = invalidError({ ...ENV.openai, [name]: bad });
+      assert.match(error, /120 characters or less/, name);
+      assert.ok(!error.includes(bad));
+    }
+    assert.match(invalidError({ AI_PROVIDER: "claude", [name]: "--dangerously-skip-permissions" }), /must be model names/);
+    assert.match(invalidError({ AI_PROVIDER: "agy", [name]: "Orchestrator (Neon)" }), /Orchestrator/);
+  }
+  chosen({ ...ENV.openai, AI_MODEL: "-odd-but-only-text" });
+});
+
+test("side by side, each provider has model settings of its own", () => {
+  const both = { ...ENV.openai, AI_SUB_PROVIDER: "claude", AI_MODEL: "api-both", AI_MODELS: "api-extra" };
+  const of = (env: Record<string, string>) => Object.fromEntries(chosen(env).choices.map((c) => [c.mode, [c.recipeModel, c.matcherModel, c.models.length]]));
+  assert.deepEqual(of(both), { subscription: ["sonnet", "sonnet", 3], api: ["api-both", "api-both", 5] });
+  assert.deepEqual(of({ ...both, AI_SUB_MODEL: "opus", AI_SUB_MATCHER_MODEL: "haiku", AI_SUB_MODELS: "sub-extra", AI_RECIPE_MODEL: "api-r" }), {
+    subscription: ["opus", "haiku", 4], api: ["api-r", "api-both", 6],
+  });
+  assert.equal(of({ ...both, AI_SUB_RECIPE_MODEL: "opus" }).subscription[0], "opus");
+  assert.match(invalidError({ ...both, AI_SUB_MODEL: "-x" }), /AI_SUB_MODEL/);
+  // On its own, a CLI goes by either set of names.
+  assert.deepEqual(models({ AI_PROVIDER: "claude", AI_MODEL: "opus", AI_MATCHER_MODEL: "haiku" }), ["claude", "opus", "haiku"]);
+  assert.deepEqual(models({ AI_SUB_PROVIDER: "claude", AI_SUB_MODEL: "haiku", AI_MODEL: "opus" }), ["claude", "haiku", "haiku"]);
+});
+
+test("a target is used exactly as given, or refused", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pantry-ai-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  process.env.DATA_DIR = dir;
+  setEnv({ ...ENV.openai, AI_SUB_PROVIDER: "claude", CLAUDE_BIN: "/nowhere/claude" });
+  const { impl, sent } = fakeFetch(chat('{"ok":true}'));
+  const wrong = [
+    { mode: "api", provider: "openai", model: "sonnet" }, // a model of the other one
+    { mode: "api", provider: "openai", model: "not-listed" },
+    { mode: "api", provider: "gemini", model: "gpt-6-luna" },
+    { mode: "subscription", provider: "openai", model: "gpt-6-luna" },
+    { mode: "subscription", provider: "codex", model: "sonnet" },
+  ];
+  for (const target of wrong) assert.match(await failure(ask(impl, { target })), /not set up here/, JSON.stringify(target));
+  // The subscription fails, and the API key next to it is not touched.
+  assert.match(await failure(ask(impl, { target: { mode: "subscription", provider: "claude", model: "opus" } })), /Claude CLI could not be started/);
+  assert.match(await failure(ask(impl)), /Claude CLI could not be started/);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await ask(impl, { target: { mode: "api", provider: "openai", model: "gpt-6.2-sol" } }), { ok: true });
+  assert.equal(sent[0].body.model, "gpt-6.2-sol");
+  setEnv(ENV.openai);
+  assert.match(await failure(ask(impl, { target: { mode: "subscription", provider: "claude", model: "opus" } })), /not set up here/);
+  assert.equal(sent.length, 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -630,7 +772,7 @@ test("the store finder hint says whether AI is off or misconfigured", () => {
   const none = { exact: [], similar: [], suggested: [], none: [], failed: [], needsAi: ["Aldi"], cancelled: false };
   assert.match(
     summaryLine(none),
-    /not at Aldi\. Configure an AI provider in \.env \(Anthropic, OpenAI, Gemini, or local Ollama\) to enable AI cross-store matching\.$/,
+    /not at Aldi\. Configure an AI provider in \.env \(an Anthropic, OpenAI or Gemini key, .* or the agy, claude or codex CLI\) to enable AI cross-store matching\.$/,
   );
   setEnv({ ...ENV.anthropic, ...ENV.gemini });
   assert.match(summaryLine(none), /not at Aldi\. Multiple AI providers/);

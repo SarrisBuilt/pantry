@@ -24,7 +24,7 @@ const [ALDI, COSTCO, KROGER, PUBLIX, TARGET, SPROUTS, WEGMANS] = stores.map((s) 
 const PUBLIX_BY_HAND = { itemId: 1, storeId: PUBLIX, externalRef: link("publix", 999), priceCents: 777, matchKind: null, matchName: "Hand picked" };
 const EXACT = { matchedVia: "PINNED", priceCents: 300, inStock: true, matchKind: "EXACT", matchName: "Whole Milk, 1 gal" };
 
-let item: Row, mappings: Row[], locked: number[], missing: number[], aiCalls: number;
+let item: Row, mappings: Row[], locked: number[], missing: number[], aiCalls: number, aiModels: string[], aiPrefs: unknown;
 const saved = { ...process.env };
 const realFetch = globalThis.fetch;
 const at = (storeId: number) => mappings.find((m) => m.storeId === storeId);
@@ -36,6 +36,8 @@ beforeEach(() => {
   locked = [];
   missing = [TARGET, SPROUTS];
   aiCalls = 0;
+  aiModels = [];
+  aiPrefs = null;
   item = { id: 1, name: "New item", category: null, favoriteStoreId: null, matchSuggestions: null };
   mappings = [
     { id: 1, itemId: 1, storeId: ALDI, externalRef: link("aldi"), matchKind: null, priceCents: null },
@@ -45,6 +47,7 @@ beforeEach(() => {
     { id: 3, itemId: 1, storeId: WEGMANS, externalRef: "", matchKind: null, priceCents: null },
   ];
   g.fakeTx = {
+    household: { findUniqueOrThrow: async () => ({ aiPrefs }) },
     $queryRaw: async (_sql: unknown, id: number) => { locked.push(id); return []; },
     store: {
       findMany: async () => stores,
@@ -95,8 +98,9 @@ afterEach(() => { process.env = { ...saved }; globalThis.fetch = realFetch; });
 
 /** The AI answers with these, then fails. */
 const aiAnswers = (...answers: unknown[]) => {
-  globalThis.fetch = (async () => {
+  globalThis.fetch = (async (_url, init) => {
     aiCalls++;
+    aiModels.push(JSON.parse(String(init!.body)).model);
     return answers.length
       ? Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(answers.shift()) } }] })
       : Response.json({ error: { message: "model overloaded" } }, { status: 500 });
@@ -206,6 +210,36 @@ test("naming asks the AI only when there is something to fill in", async () => {
   await findMatchesForItem(HOUSEHOLD, 1, { autoName: true });
   assert.equal(aiCalls, 1);
   assert.deepEqual([item.name, item.category], ["Kids' milk", "Dairy"]);
+});
+
+test("a run uses the matcher model the household picked, from start to end", async () => {
+  aiPrefs = { models: { "api:openai": { recipe: "gpt-6.2-sol", matcher: "gpt-6.1-terra" } } };
+  aiAnswers(DESCRIPTION, { picks: [] });
+  // Picked again while the browser is busy: that counts for the next run.
+  const { findAcrossStores } = g.fakeBot;
+  g.fakeBot.findAcrossStores = async (...args: unknown[]) => {
+    const found = await findAcrossStores(...args);
+    aiPrefs = { models: { "api:openai": { matcher: "gpt-6.2-sol" } } };
+    return found;
+  };
+  await findMatchesForItem(HOUSEHOLD, 1);
+  assert.deepEqual(aiModels, ["gpt-6.1-terra", "gpt-6.1-terra"]);
+});
+
+test("a household whose saved mode is gone gets no AI, not the other one", async () => {
+  globalThis.fetch = async () => assert.fail("no request in a mode nobody picked");
+  aiPrefs = { mode: "subscription" };
+  const sum = await findMatchesForItem(HOUSEHOLD, 1, { autoName: true });
+  assertExactMatchesSaved();
+  assert.match(summaryLine(sum), /not at Target, Sprouts\. This household's saved AI mode \(Subscription\) is no longer configured in \.env\. Choose an available AI mode/);
+
+  // The other way round. The program is not there: asking it would say so.
+  Object.assign(process.env, { AI_PROVIDER: "claude", CLAUDE_BIN: "/nowhere/claude" });
+  aiPrefs = { mode: "api" };
+  mappings = mappings.filter((m) => m.storeId === ALDI || m.storeId === COSTCO);
+  const other = await findMatchesForItem(HOUSEHOLD, 1, { autoName: true });
+  assert.equal(other.aiError ?? null, null);
+  assert.match(summaryLine(other), /saved AI mode \(API\) is no longer configured/);
 });
 
 test("a product nothing is known about is not described", async () => {

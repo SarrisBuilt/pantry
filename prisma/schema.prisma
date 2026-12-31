@@ -18,6 +18,8 @@ model Household {
 
   // Who the recipe generator cooks for; shape in src/lib/meal-profile.ts.
   mealProfile Json?
+  // Which AI mode and models the household picked; shape in src/lib/ai-prefs.ts.
+  aiPrefs     Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

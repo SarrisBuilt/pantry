@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Self-hosted grocery list, pantry tracker, fill-only Instacart cart builder, and optional provider-agnostic AI dinner recipes.",
+  "description": "Self-hosted grocery list, pantry tracker, fill-only Instacart cart builder, and optional AI dinner recipes on any provider: your own API key, a local model, or a subscription CLI.",
   "homepage": "https://pantry.sarrisbuilt.com",
   "repository": {
     "type": "git",

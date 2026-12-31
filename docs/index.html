@@ -227,9 +227,9 @@
 
   <section class="section" id="pricing" aria-labelledby="pricing-title">
     <div class="wrap">
-      <p class="kicker">ZERO SUBSCRIPTION · BRING ANY AI (OR NONE)</p>
+      <p class="kicker">NO PANTRY FEE · BRING ANY AI (OR NONE)</p>
       <h2 class="title" id="pricing-title">$0 CORE. BRING ANY AI PROVIDER.</h2>
-      <p class="intro">Your grocery list, inventory, price scouting, exact-ID cross-store linking, smart cart planner, and parallel cart fills need <strong>no AI at all ($0)</strong>. AI is optional and powers only two features: <strong>dinner recipes</strong> and <strong>store-brand close-match search</strong>. Plug in Anthropic, OpenAI, Google Gemini, OpenRouter, or a free local model via Ollama or LM Studio.</p>
+      <p class="intro">Your grocery list, inventory, price scouting, exact-ID cross-store linking, smart cart planner, and parallel cart fills need <strong>no AI at all ($0)</strong>. AI is optional and powers only two features: <strong>dinner recipes</strong> and <strong>store-brand close-match search</strong>. Plug in your own Anthropic, OpenAI, Google Gemini or OpenRouter key, a free local model via Ollama or LM Studio, or a subscription you already have through the <code>agy</code>, <code>claude</code> or <code>codex</code> CLI.</p>
 
       <div class="pricing-grid">
         <div>
@@ -244,15 +244,16 @@
               <tr role="row"><th role="rowheader" scope="row">Google Gemini</th><td role="cell" class="unit">gemini-3.5-flash-lite</td><td role="cell" class="cost">Direct API rates</td></tr>
               <tr role="row"><th role="rowheader" scope="row">OpenAI</th><td role="cell" class="unit">gpt-6-luna</td><td role="cell" class="cost">Direct API rates</td></tr>
               <tr role="row"><th role="rowheader" scope="row">Anthropic</th><td role="cell" class="unit">claude-sonnet-4-6 / haiku-4-5</td><td role="cell" class="cost">Direct API rates</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">agy / claude / codex CLI</th><td role="cell" class="unit">Helium / sonnet / gpt-6-astra</td><td role="cell" class="cost">Your plan</td></tr>
             </tbody>
           </table>
-          <p class="footnote">Zero vendor AI SDKs. Override models per task with <code>AI_MODEL</code>, <code>AI_RECIPE_MODEL</code>, or <code>AI_MATCHER_MODEL</code> in <code>.env</code>.</p>
+          <p class="footnote">Zero vendor AI SDKs. Pick the recipe and matcher models in the app, and add your own to the list with <code>AI_MODELS</code> in <code>.env</code>. Subscription CLIs need Pantry on local Node, not Docker, and their usage is not tracked by Pantry.</p>
         </div>
         <aside class="cap" aria-labelledby="cap-title">
           <h3 id="cap-title">Where AI runs (and where it does not)</h3>
           <p><strong>No AI needed:</strong> grocery list, on-hand inventory, restock cadences, exact product-ID matching across stores, price scouting, smart cart planning, and parallel cart fills.</p>
           <p><strong>Optional AI (2 spots):</strong> generating 4 dinner recipes from inventory, and finding store-brand equivalents when another store does not share an exact product ID.</p>
-          <p class="caveat">Leave the AI section blank to run at $0, point <code>AI_BASE_URL</code> at local Ollama, or set a spend cap in your cloud provider's billing console.</p>
+          <p class="caveat">Leave the AI section blank to run at $0, point <code>AI_BASE_URL</code> at local Ollama, or set a spend cap in your cloud provider's billing console. A subscription CLI never falls back to an API key.</p>
         </aside>
       </div>
     </div>
@@ -263,7 +264,7 @@
       <div class="quick-head">
         <p class="kicker">SELF-HOSTED QUICKSTART</p>
         <h2 class="title" id="quickstart-title">DOCKER COMPOSE OR NODE 24. YOUR HARDWARE.</h2>
-        <p class="intro">Clone the <a href="https://github.com/SarrisBuilt/pantry" target="_blank" rel="noopener noreferrer">GitHub repo</a>, set your secrets, and connect your own Instacart session. Adding an AI provider (Anthropic, OpenAI, Gemini, or local Ollama) is completely optional.</p>
+        <p class="intro">Clone the <a href="https://github.com/SarrisBuilt/pantry" target="_blank" rel="noopener noreferrer">GitHub repo</a>, set your secrets, and connect your own Instacart session. Adding an AI provider (an API key, local Ollama, or a subscription CLI) is completely optional.</p>
       </div>
 
       <div class="terminal">
@@ -380,7 +381,7 @@ TRUST_PROXY=0</code></pre>
         </div>
         <div>
           <h3>Your data stays home</h3>
-          <p>The Postgres database and <code>./data/instacart-profile</code> stay on your own machine. Zero analytics, zero third-party app server. If you enable an AI provider, requests go directly to that provider (or your local Ollama server) under your own key.</p>
+          <p>The Postgres database and <code>./data/instacart-profile</code> stay on your own machine. Zero analytics, zero third-party app server. If you enable an AI provider, requests go directly to that provider (or your local Ollama server) under your own key or subscription.</p>
         </div>
       </div>
     </div>
@@ -397,7 +398,7 @@ TRUST_PROXY=0</code></pre>
       <p class="footer-links">
         <a href="https://github.com/SarrisBuilt/pantry" target="_blank" rel="noopener noreferrer">GitHub</a>
         <span aria-hidden="true">·</span>
-        <a href="https://github.com/SarrisBuilt/pantry#optional-ai-provider-agnostic-byok-or-local" target="_blank" rel="noopener noreferrer">AI Setup Docs</a>
+        <a href="https://github.com/SarrisBuilt/pantry#optional-ai-api-key-local-model-or-subscription-cli" target="_blank" rel="noopener noreferrer">AI Setup Docs</a>
       </p>
     </div>
     <p class="footer-quiet">Not affiliated with or endorsed by Instacart, Anthropic, OpenAI, or Google. Automated browsing may conflict with retailer terms of service; use responsibly on your own account.</p>

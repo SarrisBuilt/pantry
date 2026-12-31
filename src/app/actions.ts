@@ -1,6 +1,7 @@
 "use server";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
+import { changeAiPrefs } from "@/lib/ai-prefs";
 import { requireSession } from "@/lib/auth";
 import { withHouseholdScope } from "@/lib/tenant";
 import { isDue } from "@/lib/cadence";
@@ -350,12 +351,12 @@ export async function deleteItemAction(formData: FormData) {
 
 export type RecipeActionResult = { ok: boolean; message: string };
 
-export async function generateRecipesAction(
-): Promise<RecipeActionResult> {
+export async function generateRecipesAction(_prev: RecipeActionResult | null, formData: FormData): Promise<RecipeActionResult> {
   const { householdId } = await requireSession();
+  const text = (name: string) => String(formData.get(name) ?? "");
   try {
     const { generateRecipes } = await import("@/lib/recipes");
-    const out = await generateRecipes(householdId);
+    const out = await generateRecipes(householdId, { model: text("model"), choice: text("choice") });
     if ("error" in out) return { ok: false, message: out.error };
     revalidatePath("/recipes");
     revalidatePath("/recipes/favorites");
@@ -425,6 +426,29 @@ export async function saveMealProfileAction(formData: FormData) {
   });
   revalidatePath("/recipes");
   revalidatePath("/recipes/favorites");
+}
+
+// ---------------------------------------------------------------------------
+// AI settings.
+
+export type AiPrefsResult = { ok: boolean; message: string };
+
+export async function saveAiPrefsAction(_prev: AiPrefsResult | null, formData: FormData): Promise<AiPrefsResult> {
+  const { householdId } = await requireSession();
+  const result = await withHouseholdScope<AiPrefsResult>(householdId, async (tx) => {
+    const { aiPrefs } = await tx.household.findUniqueOrThrow({ where: { id: householdId } });
+    const out = changeAiPrefs(aiPrefs, {
+      choice: formData.get("choice"), recipe: formData.get("recipe"), matcher: formData.get("matcher"),
+    });
+    if ("error" in out) return { ok: false, message: out.error };
+    await tx.household.update({ where: { id: householdId }, data: { aiPrefs: out.prefs as Prisma.InputJsonObject } });
+    return { ok: true, message: "Saved. New recipes and matches use this." };
+  });
+  if (result.ok) {
+    revalidatePath("/settings");
+    revalidatePath("/recipes");
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------

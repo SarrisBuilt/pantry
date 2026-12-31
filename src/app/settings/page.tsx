@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { getAiStatus } from "@/lib/ai";
+import { aiForHousehold } from "@/lib/ai-prefs";
 import { requireSession } from "@/lib/auth";
 import { MAX_OPTIMIZER_STORES } from "@/lib/optimizer";
 import { withHouseholdScope } from "@/lib/tenant";
@@ -7,6 +7,7 @@ import { saveCadenceAction } from "../actions";
 import { StoreLinkForm } from "../StoreLinkForm";
 import { EnvReloadHint, PageHeader } from "../parts";
 import { summaryReset } from "../ui";
+import { AiSettingsForm } from "./AiSettingsForm";
 import { AddStoreForm, StoreCard } from "./StoreForms";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,8 @@ export const dynamic = "force-dynamic";
 export default async function SettingsPage() {
   const { householdId } = await requireSession();
 
-  const { items, stores } = await withHouseholdScope(householdId, async (tx) => ({
+  const { household, items, stores } = await withHouseholdScope(householdId, async (tx) => ({
+    household: await tx.household.findUniqueOrThrow({ where: { id: householdId } }),
     items: await tx.item.findMany({ include: { mappings: true }, orderBy: { name: "asc" } }),
     stores: await tx.store.findMany({
       orderBy: [{ enabled: "desc" }, { id: "asc" }],
@@ -22,10 +24,11 @@ export default async function SettingsPage() {
     }),
   }));
   const enabled = stores.filter((s) => s.enabled);
-  const ai = getAiStatus();
+  const ai = aiForHousehold(household.aiPrefs);
   const [aiBadge, aiTone] = {
     disabled: ["Off (optional)", "text-text-3"],
     invalid: ["Needs a fix", "border-warn-line bg-warn-lo text-warn"],
+    unavailable: ["Pick a mode", "border-warn-line bg-warn-lo text-warn"],
     ready: ["Configured", "border-brand-line bg-brand-lo text-brand"],
   }[ai.state];
 
@@ -41,23 +44,22 @@ export default async function SettingsPage() {
         {ai.state === "disabled" && (
           <p>
             Lists, inventory, prices, exact-product links and cart fills all work without AI. To add recipes and close
-            matches at other stores, set <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code> or{" "}
+            matches at other stores, bring your own API key: set <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code> or{" "}
             <code>GEMINI_API_KEY</code> in <code>.env</code>, or <code>AI_BASE_URL</code> and <code>AI_MODEL</code> for a
-            local server such as Ollama.
+            local server such as Ollama. Or use a subscription CLI you are signed in to on this machine: set{" "}
+            <code>AI_PROVIDER</code> to <code>agy</code>, <code>claude</code> or <code>codex</code> (local Node, not Docker).
           </p>
         )}
         {ai.state === "invalid" && <p className="text-warn wrap-anywhere">{ai.error}</p>}
-        {ai.state === "ready" && (
+        {ai.state === "unavailable" && (
+          <p role="alert" className="text-warn">
+            {ai.error} Nothing is sent until you pick and save one here, or set the old one up in <code>.env</code> again.
+          </p>
+        )}
+        {(ai.state === "ready" || ai.state === "unavailable") && (
           <>
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
-              {[["Provider", ai.label], ["Recipe model", ai.recipeModel], ["Matcher model", ai.matcherModel]].map(([name, value]) => (
-                <div key={name} className="contents">
-                  <dt className="text-text-3">{name}</dt>
-                  <dd className="text-text-1 wrap-anywhere">{value}</dd>
-                </div>
-              ))}
-            </dl>
-            <p>This is what <code>.env</code> says. The connection itself is not tested here.</p>
+            <AiSettingsForm choices={ai.choices} active={ai.state === "ready" ? ai.key : null} />
+            <p>The providers and models on offer come from <code>.env</code>. The connection itself is not tested here.</p>
           </>
         )}
         <p className="text-[0.8rem] text-text-3"><EnvReloadHint /></p>

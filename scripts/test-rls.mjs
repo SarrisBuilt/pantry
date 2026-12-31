@@ -40,7 +40,7 @@ const deniedByRls = (err) => err.code === "42501" && /row-level security/.test(e
 
 async function seedHome(n) {
   const one = async (sql, params) => (await admin.query(`${sql} RETURNING id`, params)).rows[0].id;
-  const household = await one(`INSERT INTO public."Household" (name, "ownerEmail", "updatedAt") VALUES ($1, 'rls-test@example.com', now())`, [`rls test ${n}`]);
+  const household = await one(`INSERT INTO public."Household" (name, "ownerEmail", "aiPrefs", "updatedAt") VALUES ($1, 'rls-test@example.com', $2, now())`, [`rls test ${n}`, { mode: `home ${n}` }]);
   const home = { household };
   homes.push(home);
   home.member = await one(`INSERT INTO public."Member" ("householdId", email) VALUES ($1, 'rls-test@example.com')`, [household]);
@@ -157,6 +157,20 @@ test("a household cannot change or delete the other's rows", async () => {
     if (t === "Household") await assert.rejects(del, { code: "42501" });
     else assert.equal((await del).rowCount, 0, `delete ${t}`);
   }
+});
+
+test("a household reads and changes its own AI preferences only", async () => {
+  const [a, b] = homes;
+  const modes = async () => (await app.query(`SELECT "aiPrefs"->>'mode' AS mode FROM public."Household" WHERE id = ANY($1)`, [[a.household, b.household]])).rows.map((r) => r.mode);
+  const save = (household) => app.query(`UPDATE public."Household" SET "aiPrefs" = '{"mode": "changed"}' WHERE id = $1`, [household]);
+  assert.deepEqual(await scoped(null, modes), []);
+  await scoped(a.household, async () => {
+    assert.deepEqual(await modes(), ["home 1"]);
+    assert.equal((await save(b.household)).rowCount, 0, "the other household's");
+    assert.equal((await save(a.household)).rowCount, 1, "its own");
+    assert.deepEqual(await modes(), ["changed"]);
+  });
+  await scoped(b.household, async () => assert.deepEqual(await modes(), ["home 2"]));
 });
 
 test("rows cannot be created in, or moved to, the other household", async () => {
