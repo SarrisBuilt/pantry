@@ -26,7 +26,7 @@ afterEach(async () => {
     c.kill("SIGKILL");
     await once(c, "exit");
   }
-  rmSync(path.dirname(dir), { recursive: true, force: true });
+  rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 10 });
   if (saved === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = saved;
 });
@@ -171,7 +171,8 @@ test("when a holder is killed under contention, the waiting processes still ente
   }
 });
 
-test("Chromium's own lock is dropped only when another host left it", async () => {
+// Chromium has no such link on Windows.
+test("Chromium's own lock is dropped only when another host left it", { skip: process.platform === "win32" }, async () => {
   const single = path.join(resolveProfileDir(), "SingletonLock");
   const present = () => lstatSync(single, { throwIfNoEntry: false }) !== undefined;
   mkdirSync(resolveProfileDir(), { recursive: true });

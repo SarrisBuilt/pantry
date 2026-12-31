@@ -130,9 +130,16 @@ function effortsOf(provider: AiProvider, model: string): string[] {
   return [...new Set([DEFAULT, ...custom])];
 }
 
-/** A program name to look up in PATH, or a full path. No shell ever sees it, and nothing that would mean something to one is accepted. */
-const isBinary = (s: string) =>
-  !/[\s\p{Cc}"'`$&|;<>()[\]{}*?!~#%^\\]/u.test(s) && !s.startsWith("-") && (!s.includes("/") || s.startsWith("/"));
+/**
+ * A program name to look up in PATH, or a full path, of Windows too. No shell ever
+ * sees it, and nothing that would mean something to one is accepted. Only a path
+ * with a drive can have spaces and round brackets, as in "C:\\Program Files (x86)".
+ */
+export function isBinary(s: string): boolean {
+  if (/[\p{Cc}"'`$&|;<>[\]{}*?!~#%^]/u.test(s) || s !== s.trim() || s.split(/[\\/]/).includes("..")) return false;
+  if (/^[A-Za-z]:[\\/]/.test(s)) return /^.:[^:]*[^:\\/]$/.test(s) && !/[^\S ]/.test(s);
+  return /^(?:\/(?!\/)[^\s()\\]*|[^-\s()\\/:][^\s()\\/:]*)$/.test(s);
+}
 
 /** Which of the settings that name no provider are about this one, most important first. */
 type Shared = ("AI_" | "AI_SUB_")[];
@@ -228,7 +235,7 @@ function readCli(provider: CliProvider, shared: Shared, picky = false): CliConfi
   const { label } = info;
   const binName = `${info.prefix}_BIN`;
   const bin = setting(binName) || provider;
-  if (!isBinary(bin)) invalid(`${binName} in .env must be a program name or a full path, without spaces or special characters.`);
+  if (!isBinary(bin)) invalid(`${binName} in .env must be a program name or a full path, such as /opt/tools/${provider} or C:\\Tools\\${provider}.exe, without special characters.`);
   const quotaReserve = provider === "agy" ? Number(setting("AGY_QUOTA_RESERVE") || 0.03) : 0;
   if (!(quotaReserve >= 0 && quotaReserve <= 0.95)) invalid("AGY_QUOTA_RESERVE must be a share from 0 to 0.95, like 0.03. 0 uses all of it.");
   const requireTier = provider === "agy" ? setting("AGY_REQUIRE_TIER") : "";
@@ -376,7 +383,7 @@ export function checkSubscriptions(providers: CliProvider[] = CLI_NAMES, refresh
         }
         // Not being installed or signed in is nothing for the log.
         if (["gate", "crashed"].includes(probe.code)) logFailure(provider, probe);
-        return off(cliMessage(probe.code, cli, "").replace(", so nothing was sent", ""));
+        return off(cliMessage(probe, cli, "").replace(", so nothing was sent", ""));
       } catch (err) {
         if (err instanceof SettingsError) return off(err.message);
         throw err;
@@ -699,7 +706,7 @@ async function askSubscription({ cli }: CliConfig, question: Omit<Parameters<typ
   } catch (err) {
     if (!(err instanceof CliError)) throw err;
     logFailure(cli.provider, err);
-    throw new ProviderError(cliMessage(err.code, cli, question.model));
+    throw new ProviderError(cliMessage(err, cli, question.model));
   }
 }
 

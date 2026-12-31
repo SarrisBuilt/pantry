@@ -1,0 +1,2 @@
+# The same bytes on every system: checksums of migrations and of MANIFEST.sha256 depend on it.
+* text=auto eol=lf

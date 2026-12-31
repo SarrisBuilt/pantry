@@ -73,7 +73,7 @@ Sign in at **http://localhost:3008**, open **Stores & settings**, and add the st
 
 ### Run directly with Node 24+
 
-Requires **Node 24+**, **PostgreSQL 16+**, and Playwright Chromium (`npx playwright install chromium`).
+Runs natively on **Linux, macOS and Windows** (no WSL needed), subscription CLIs included. Requires **Node 24+**, **PostgreSQL 16+**, and Playwright Chromium (`npx playwright install chromium`).
 
 ```bash
 git clone https://github.com/SarrisBuilt/pantry.git
@@ -83,7 +83,7 @@ cp .env.example .env
 cp .env.admin.example .env.admin
 ```
 
-Put your privileged PostgreSQL `DATABASE_URL` and `APP_DB_PASSWORD` in `.env.admin` (**never** in `.env`, because the running app loads `.env`). Put `APP_DATABASE_URL` (connecting as `app_user`), `AUTH_USERNAME`, `AUTH_SECRET`, and `AUTH_PASSWORD_HASH` (`npm run set-password`) in `.env`, then initialize and start:
+(In the Windows command prompt, `copy` instead of `cp`.) Put your privileged PostgreSQL `DATABASE_URL` and `APP_DB_PASSWORD` in `.env.admin` (**never** in `.env`, because the running app loads `.env`). Put `APP_DATABASE_URL` (connecting as `app_user`), `AUTH_USERNAME`, `AUTH_SECRET`, and `AUTH_PASSWORD_HASH` (`npm run set-password`) in `.env`, then initialize and start:
 
 ```bash
 npm run db:init
@@ -159,10 +159,23 @@ The Docker image contains none of the CLIs, so this needs [Pantry on local Node]
 
 - **No API key, no fallback:** the CLI gets a short list of environment variables and none of your keys. When it fails, or the plan is used up, Pantry says so and stops; it never turns to an API key.
 - **Checked before each question:** the sign-in has to prove to be a subscription (`claude auth status`, `codex login status`, or the plan and quota `agy` reports). An API-key sign-in, a plan Pantry does not know, or an answer it cannot read ends the run before anything is sent.
-- **Codex works from a copy of its sign-in:** each run gets a checked, private snapshot of `auth.json` from `CODEX_HOME` (default `~/.codex`), and nothing else from that folder; `AGENTS.md` files in folders above are not read either. The file has to be a regular file (not a link) with mode `600`. A sign-in kept only in the system keyring is not supported. Renewals are not made on the copy, so when the session is about to expire Pantry asks you to run `codex` once; if that is not enough, run `codex login` again.
+- **Codex works from a copy of its sign-in:** each run gets a checked, private snapshot of `auth.json` from `CODEX_HOME` (default `~/.codex`), and nothing else from that folder; `AGENTS.md` files in folders above are not read either. It has to be a regular file that is not behind a link, neither itself nor a folder above it, and has no second name (hard link); on Linux and macOS with mode `600`. A sign-in kept only in the system keyring is not supported: put `cli_auth_credentials_store = "file"` in `config.toml` of the same folder and run `codex login` again. On macOS this is the first thing to check. Renewals are not made on the copy, so when the session is about to expire Pantry asks you to run `codex` once; if that is not enough, run `codex login` again.
 - **No tools:** each run gets an empty private folder under `./data/tmp`, with built-in tools, MCP servers, hooks, and personal settings turned off. A tool that starts anyway gets the program killed at once. The first time a CLI is used, Pantry reads its `--help` and refuses a version that lacks one of the flags this depends on.
 - **Usage is not tracked here:** look at your plan's own usage page. For `agy`, Pantry stops at 3% of the quota left (`AGY_QUOTA_RESERVE`; `0` uses it all), and `AGY_REQUIRE_TIER` can insist on a plan by name.
-- **Not in PATH?** Set `AGY_BIN`, `CLAUDE_BIN`, or `CODEX_BIN` to the full path.
+- **Not in PATH?** Set `AGY_BIN`, `CLAUDE_BIN`, or `CODEX_BIN` to the full path of the program, or of its Node script (`.js`, `.mjs`, `.cjs`).
+
+#### On Windows
+
+- **No shell in between:** Pantry starts an `.exe` directly. For a CLI installed with npm it reads the `.cmd` file npm made, finds the Node script in it, and runs that. It accepts only files exactly as npm, pnpm and yarn write them for a Node script in a folder below; for any other `.cmd` or `.bat` (also pnpm's when it sets `NODE_PATH`) the app asks you to set the full path:
+
+  ```env
+  CODEX_BIN=C:\Users\you\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js
+  ```
+
+  Spaces are fine and quotes are not needed. Network paths (`\\server\share`) are not accepted.
+- **Who can read your sign-in:** Windows has no mode `600`, so Pantry does not check that there. Keep the CLI's folder inside your user profile, which Windows closes to other users, and `DATA_DIR` too, since each Codex run has a short-lived copy of the sign-in there.
+- **Nothing gets away:** each CLI runs in a Windows job object, which also holds everything it starts and is ended as a whole. Node cannot make one, so Pantry has the Windows PowerShell that comes with Windows do it: one hidden copy, started with the first CLI run. Where a policy or a virus scanner blocks that, the CLIs are not started.
+- **Folders of old runs:** when a program cannot be shown to have ended, its folder under `./data/tmp` stays, and the next start of Pantry tries again.
 
 ### Several providers at once
 
@@ -288,7 +301,7 @@ Real environment variables always override `.env`.
 | `AI_SUB_PROVIDER`, `AI_SUB_PROVIDERS` | *(empty)* | One or several subscription CLIs (`agy`, `claude`, `codex`) that are on without anybody turning them on in the app. |
 | `AI_MODE` | `subscription` | With both kinds set up, the one a household starts with: `api` or `subscription`. |
 | `AI_SUB_MODEL`, `AI_SUB_RECIPE_MODEL`, `AI_SUB_MATCHER_MODEL`, `AI_SUB_MODELS` | *(CLI default)* | The model settings of the default subscription CLI. |
-| `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | Program name or full path of each CLI. |
+| `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | Program name or full path of each CLI, or full path of its Node script. |
 | `AGY_QUOTA_RESERVE`, `AGY_REQUIRE_TIER` | `0.03`, *(empty)* | `agy` only: share of the quota to leave unused (`0` uses it all), and a plan name to insist on. |
 | `CRON_SECRET` | *(empty)* | Enables `POST /api/cron/scout` (`x-cron-secret` header) for overnight price refreshes. |
 | `DATA_DIR` | `./data` | Storage folder for Instacart browser profile, lock, optional diag screenshots, and short-lived AI CLI job folders. |
@@ -325,10 +338,11 @@ npm run lint && npm run build
 npm run test:rls
 ```
 
+- `.github/workflows/ci.yml` runs the tests, lint and build on Linux, macOS and Windows.
 - `src/lib/instacart-bot.mjs` + `src/lib/navigation-guard.mjs` hold the fill-only Playwright engine and pre-request redirect/popup guards.
 - `src/lib/optimizer.ts` holds the fee-aware subset-enumeration cart planner (heuristic, up to 12 enabled stores; items are assigned greedily per subset, so the plan is always shown for review first).
 - `src/lib/ai.ts`, `src/lib/recipes.ts`, and `src/lib/meal-profile.ts` hold the zero-SDK provider-agnostic AI client and household recipe prompts.
-- `src/lib/cli-providers.ts`, `src/lib/cli-exec.ts`, and `src/lib/agy-gate.mjs` run the subscription CLIs: sign-in checks, no tools, one private folder per run. `src/lib/ai-prefs.ts` holds what each household turned on and picked.
+- `src/lib/cli-providers.ts`, `src/lib/cli-exec.ts`, `src/lib/windows-jobs.ts`, and `src/lib/agy-gate.mjs` run the subscription CLIs: sign-in checks, no tools, one private folder per run. `src/lib/ai-prefs.ts` holds what each household turned on and picked.
 - `prisma/rls.sql` + `scripts/init-db.mjs` enforce strict dual-role tenant isolation.
 
 ## License

@@ -34,10 +34,20 @@ const child = spawn(process.execPath, [next, "start", "-H", host, "-p", port], {
   // Set but empty, so that Next does not fill it in again from .env.
   env: { ...process.env, DATABASE_URL: "" },
 });
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+// Windows has no signals to pass on: there the server is simply ended, and this
+// script with it.
+const WINDOWS = process.platform === "win32";
+let stopped = false;
+for (const signal of WINDOWS ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    stopped = true;
+    if (WINDOWS) child.kill();
+    else child.kill(signal);
+  });
+}
 child.on("exit", (code, signal) => {
-  if (signal) {
+  if (signal && !WINDOWS) {
     process.removeAllListeners(signal);
     process.kill(process.pid, signal);
-  } else process.exit(code ?? 1);
+  } else process.exit(WINDOWS && stopped ? 0 : (code ?? 1));
 });

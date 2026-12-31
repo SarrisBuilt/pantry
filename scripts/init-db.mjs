@@ -6,6 +6,7 @@
 // local install keeps it in .env.admin; the app runs as app_user through
 // APP_DATABASE_URL and never loads that file.
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import pg from "pg";
@@ -54,7 +55,9 @@ if (!Number.isSafeInteger(householdId) || householdId <= 0) fail("HOUSEHOLD_ID m
 const password = appPassword();
 
 console.log("Applying migrations...");
-const migrate = spawnSync("npx", ["--no-install", "prisma", "migrate", "deploy"], { cwd: ROOT, stdio: "inherit" });
+// Not through npx, which on Windows is a script that only a shell can start.
+const prisma = createRequire(import.meta.url).resolve("prisma/build/index.js");
+const migrate = spawnSync(process.execPath, [prisma, "migrate", "deploy"], { cwd: ROOT, stdio: "inherit" });
 if (migrate.status !== 0) fail("Migrations failed; nothing else was changed.");
 
 const db = new pg.Client({ connectionString: adminUrl });

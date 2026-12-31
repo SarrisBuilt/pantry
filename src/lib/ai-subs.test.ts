@@ -4,11 +4,10 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cliStub, jobDirs, usage } from "./test-cli-stubs.mjs";
+import { BASE_ENV, cliStub, jobDirs, makeTempDir, removeTempDir, usage } from "./test-cli-stubs.mjs";
 import { FAKE_BOT, stubModules } from "./test-stubs.mjs";
 
 stubModules({
@@ -49,12 +48,12 @@ const signIn = (inMs = 86_400_000) =>
   writeFileSync(path.join(dir, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { access_token: token(inMs) } }), { mode: 0o600 });
 const setEnv = (env: Record<string, string> = {}) => {
   const bins = Object.fromEntries(WHO.map((who) => [`${who.toUpperCase()}_BIN`, clis[who].bin]));
-  process.env = { NODE_ENV: "test", PATH: saved.PATH, HOME: dir, CODEX_HOME: dir, DATA_DIR: dir, ...bins, ...env };
+  process.env = { NODE_ENV: "test", ...BASE_ENV, HOME: dir, CODEX_HOME: dir, DATA_DIR: dir, ...bins, ...env };
 };
 const API = { OPENAI_API_KEY: "test-key-openai", ANTHROPIC_API_KEY: "test-key-anthropic", AI_API_PROVIDERS: "openai,anthropic" };
 
 beforeEach(() => {
-  dir = mkdtempSync(path.join(tmpdir(), "pantry-subs-"));
+  dir = makeTempDir("subs");
   clis = Object.fromEntries(WHO.map((who) => {
     mkdirSync(path.join(dir, `bin-${who}`));
     return [who, cliStub(path.join(dir, `bin-${who}`), who, { recipes: [RECIPE] })];
@@ -110,7 +109,7 @@ afterEach(() => {
   process.env = { ...saved };
   globalThis.fetch = realFetch;
   console.error = realError;
-  rmSync(dir, { recursive: true, force: true });
+  removeTempDir(dir);
 });
 
 const prefs = () => rows.get(HOME)!.aiPrefs;

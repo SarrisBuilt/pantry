@@ -1,12 +1,10 @@
 // The AI layer against a fake fetch: no network, no keys, no bill.
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { z } from "zod";
-import { generateStructuredJson, getAiStatus, toProviderJsonSchema, type AiProvider as AnyProvider } from "./ai.ts";
+import { generateStructuredJson, getAiStatus, isBinary, toProviderJsonSchema, type AiProvider as AnyProvider } from "./ai.ts";
 import type { CliProvider } from "./cli-providers.ts";
+import { makeTempDir, removeTempDir } from "./test-cli-stubs.mjs";
 import { FAKE_TENANT, stubModules } from "./test-stubs.mjs";
 
 stubModules({ "@/lib/tenant": FAKE_TENANT, "@prisma/client": "export const Prisma = {}" });
@@ -295,6 +293,18 @@ test("a program name that a shell could read as more than a name is refused", ()
     assert.match(invalidError({ AI_PROVIDER: "claude", CLAUDE_BIN }), /^CLAUDE_BIN in \.env must be a program name or a full path/, CLAUDE_BIN);
   }
   chosen({ AI_PROVIDER: "claude", CLAUDE_BIN: "/opt/tools/claude-2.1" });
+  const fine = [
+    "claude", "claude.cmd", "claude-2.1", "/opt/tools/claude", "/opt/tools/cli.mjs", "C:\\Tools\\claude.exe", "c:/Tools/claude.exe",
+    "C:\\Program Files\\nodejs\\claude.cmd", "C:\\Program Files (x86)\\Claude\\claude.exe", "D:\\x\\cli.js",
+  ];
+  for (const bin of fine) assert.equal(isBinary(bin), true, bin);
+  const refused = [
+    "", " claude", "claude ", "-claude", "bin/claude", "bin\\claude", ".\\claude.exe", "..\\claude.exe", "\\Tools\\claude.exe", "C:claude.exe", "C:\\", "C:\\Tools\\",
+    "\\\\server\\share\\claude.exe", "//server/share/claude", "/opt/../claude", "C:\\Tools\\..\\claude.exe", "C:/Tools/../claude.exe", "C:\\Tools\\claude.exe:other",
+    "my claude", "claude(1)", "/opt/claude (1)/claude", " C:\\Tools\\claude.exe", "C:\\Tools\\claude.exe ", "C:\\Tools\\a\tb.exe", "C:\\Tools\\a\nb.exe", "C:\\Tools\\a\u00a0b.exe",
+    ...[..."\"'`$&|;<>[]{}*?!~#%^\0"].flatMap((c) => [`cla${c}ude`, `/opt/cla${c}ude`, `C:\\Tools\\cla${c}ude.exe`]),
+  ];
+  for (const bin of refused) assert.equal(isBinary(bin), false, JSON.stringify(bin));
   for (const AGY_QUOTA_RESERVE of ["x", "-0.1", "1", "3%"]) assert.match(invalidError({ AI_PROVIDER: "agy", AGY_QUOTA_RESERVE }), /AGY_QUOTA_RESERVE/);
   assert.match(invalidError({ AI_PROVIDER: "agy", AGY_REQUIRE_TIER: "x".repeat(121) }), /AGY_REQUIRE_TIER/);
   chosen({ AI_PROVIDER: "agy", AGY_QUOTA_RESERVE: "0" });
@@ -340,8 +350,8 @@ test("side by side, each provider has model settings of its own", () => {
 });
 
 test("a target is used exactly as given, or refused", async (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "pantry-ai-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = makeTempDir("ai");
+  t.after(() => removeTempDir(dir));
   process.env.DATA_DIR = dir;
   setEnv({ ...ENV.openai, AI_SUB_PROVIDER: "claude", CLAUDE_BIN: "/nowhere/claude" });
   const { impl, sent } = fakeFetch(chat('{"ok":true}'));

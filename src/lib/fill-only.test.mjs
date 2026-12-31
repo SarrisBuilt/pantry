@@ -128,7 +128,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete process.env.DATA_DIR;
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
 });
 
 const STOREFRONT = "https://www.instacart.com/store/aldi/storefront";

@@ -5,11 +5,14 @@
 // cannot be read counts as a no, and a tool that starts anyway ends the run.
 import { fileURLToPath } from "node:url";
 import { resolveDataDir } from "./browser-lock.mjs";
-import { CliError, nameOf, reasonOf, runCli, withJobDir, type CliEnd, type CliErrorCode, type CliIo, type CliRun } from "./cli-exec.ts";
+import {
+  assertNoAncestorLinks, childEnv, CliError, nameOf, NO_JOB, reasonOf, runCli, sameCanonicalPath, system32, UNSUPPORTED_SHIM, withJobDir,
+  type CliEnd, type CliErrorCode, type CliIo, type CliRun,
+} from "./cli-exec.ts";
 
 // Loaded this way for the reason given in cli-exec.ts.
-const { execFileSync } = process.getBuiltinModule("node:child_process");
-const { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, writeFileSync } = process.getBuiltinModule("node:fs");
+const { spawnSync } = process.getBuiltinModule("node:child_process");
+const { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } = process.getBuiltinModule("node:fs");
 const { homedir } = process.getBuiltinModule("node:os");
 const path = process.getBuiltinModule("node:path");
 
@@ -45,7 +48,7 @@ const NO_TOOLS = "Use no tools, commands, scripts or file reads. Everything you 
 const binSetting = (cli: CliSettings) => `${cli.provider.toUpperCase()}_BIN`;
 
 /** What the user is told. The program's own words are only sorted into one of these, and neither shown nor logged. */
-const MESSAGES: Record<CliErrorCode, (cli: CliSettings, model: string) => string> = {
+const MESSAGES: Record<CliErrorCode, (cli: CliSettings, model: string, detail: string) => string> = {
   auth: (c) => `${c.label} is not signed in to a subscription on this server, so nothing was sent. Sign in there without an API key, then try again.`,
   renew: (c) => `${c.label} is about to renew its sign-in, so nothing was sent. Run ${c.provider} once on this server, or sign in again, then try again.`,
   tier: (c) => `${c.label} is not signed in to a subscription plan that Pantry may use, so nothing was sent. Check its sign-in, and AGY_REQUIRE_TIER in .env.`,
@@ -54,12 +57,18 @@ const MESSAGES: Record<CliErrorCode, (cli: CliSettings, model: string) => string
   model: (c, model) => `${c.label} does not offer the model "${model}" on this subscription. Pick another one in Stores & settings.`,
   gate: (c) => `${c.label} could not be shown to run without tools, so nothing was sent. Update it, then try again. The server log says why.`,
   policy: (c) => `${c.label} tried to use a tool, which Pantry does not allow, so the run was stopped.`,
-  not_found: (c) => `${c.label} could not be started. Install it on the machine that runs Pantry (local Node, not Docker), or set ${binSetting(c)} in .env.`,
+  not_found: (c, _model, detail) =>
+    detail === UNSUPPORTED_SHIM
+      ? `${c.label} is installed as a .cmd or .bat file that Pantry does not know, so it was not started. Set ${binSetting(c)} in .env to the full path of its .exe, or of its Node script (.js, .mjs or .cjs).`
+      : `${c.label} could not be started. Install it on the machine that runs Pantry (local Node, not Docker), or set ${binSetting(c)} in .env.`,
   timeout: (c) => `${c.label} did not answer in time and was stopped. Try again.`,
   too_large: (c) => `${c.label} sent an answer that was too large.`,
-  crashed: (c) => `${c.label} stopped unexpectedly. The server log has its exit code. Run ${c.provider} by hand on this server to see more.`,
+  crashed: (c, _model, detail) =>
+    detail.startsWith(NO_JOB)
+      ? `${c.label} was not started: Windows PowerShell, which keeps it and all it starts under control, did not do its part. The server log says why.`
+      : `${c.label} stopped unexpectedly. The server log has its exit code. Run ${c.provider} by hand on this server to see more.`,
 };
-export const cliMessage = (code: CliErrorCode, cli: CliSettings, model: string) => MESSAGES[code](cli, model);
+export const cliMessage = ({ code, detail }: Pick<CliError, "code" | "detail">, cli: CliSettings, model: string) => MESSAGES[code](cli, model, detail);
 
 /** Which of the errors above a program's own words mean. */
 function classify(text: string): CliErrorCode {
@@ -138,13 +147,38 @@ async function checkIsolation(cli: CliSettings, run: Run) {
   isolated.add(known);
 }
 
-/** Reads a file that says how a program is signed in. Never through a link, and never one that is not a plain file. */
-function readSignInFile(file: string) {
+/** Where the user's own files are, also on Windows, where HOME is usually not set. */
+export const homeOf = (env: NodeJS.ProcessEnv = process.env) =>
+  env.HOME || env.USERPROFILE || (env.HOMEDRIVE && env.HOMEPATH ? env.HOMEDRIVE + env.HOMEPATH : "") || homedir();
+
+const MAX_SIGN_IN = 1024n * 1024n;
+/** Which file it is. Windows gives the volume in 32 bits for an open file and may give more for one by name. */
+const idOf = ({ dev, ino }: { dev: bigint; ino: bigint }) => `${process.platform === "win32" ? BigInt.asUintN(32, dev) : dev} ${ino}`;
+
+/**
+ * Reads a file that says how a program is signed in, `steps` below the folder
+ * `base`. Never through a link, at any step of the way there from the top, and
+ * never one that is not a plain file or has a second name.
+ */
+export function readSignInFile(base: string, ...steps: string[]) {
+  const refuse = (why: string): never => {
+    throw new Error(why);
+  };
+  const file = path.join(base, ...steps);
+  assertNoAncestorLinks(file);
+  const named = lstatSync(file, { bigint: true });
+  if (!named.isFile()) refuse("not a regular file");
+  // The base may be written in another way on Windows, such as with a short name.
+  // Below it, each name has to be exactly the one asked for.
+  if (!sameCanonicalPath(realpathSync.native(file), path.join(realpathSync.native(base), ...steps))) refuse("not at the path it was asked for");
   // One open file from check to read, so that it cannot be swapped in between.
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  // Windows has neither flag.
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) throw new Error("not a regular file");
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || idOf(stat) !== idOf(named)) refuse("it was swapped");
+    if (stat.nlink !== 1n) refuse("it has a second name");
+    if (stat.size > MAX_SIGN_IN) refuse("too large");
     return { stat, bytes: readFileSync(fd) };
   } finally {
     closeSync(fd);
@@ -154,25 +188,57 @@ function readSignInFile(file: string) {
 // ---------------------------------------------------------------------------
 // agy: the Agent Client Protocol, JSON-RPC over stdin and stdout
 
-const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+/** `command` is for agy's hook file. `script`, only on Windows, is what gate.cmd next to that file has to hold. */
+type Hook = { command: string; script: string | null };
+
+/**
+ * agy hands the command to a shell: `sh -c`, or on Windows `cmd /c`. There it may
+ * put a backslash before each quote on the way, which breaks a command that has
+ * any. So that one has neither quotes nor spaces, and a file has the rest. What
+ * cmd would read as more than a letter even inside quotes is refused.
+ */
+export function buildHook(parts: string[], platform: NodeJS.Platform = process.platform): Hook {
+  if (platform !== "win32") return { command: parts.map((p) => `'${p.replaceAll("'", `'\\''`)}'`).join(" "), script: null };
+  if (parts.some((p) => /[%"!&|<>^\p{Cc}]|\\$/u.test(p))) throw new CliError("gate", "unsafe_hook_path");
+  const line = parts.map((p) => `"${p}"`).join(" ");
+  // Without this, cmd reads other letters as the system's old code page has them.
+  const utf8 = /[^\x20-\x7e]/.test(line) ? '"%SystemRoot%\\System32\\chcp.com" 65001 <nul >nul\r\n' : "";
+  return { command: ".\\gate.cmd", script: `@echo off\r\n${utf8}${line}\r\n` };
+}
+
+/**
+ * Puts the script in `dir`, where agy runs its hooks, and runs the very command
+ * agy is given, the way agy runs it: on Windows also with quotes around it, the
+ * other way it may arrive there. It has to say no to every tool, and to a question
+ * it cannot read.
+ */
+export function proveGate({ command, script }: Hook, dir: string) {
+  if (script !== null) writeFileSync(path.join(dir, "gate.cmd"), script, { mode: 0o600 });
+  const [shell, flag] = process.platform === "win32" ? [system32(process.env, "cmd.exe"), "/c"] : ["/bin/sh", "-c"];
+  for (const line of script === null ? [command] : [command, `"${command}"`]) {
+    for (const input of ['{"toolCall":{"name":"run_command"}}', '{"toolCall":{"name":"read_file"}}', "{not-json"]) {
+      const said = spawnSync(shell, [flag, line], {
+        cwd: dir, env: childEnv(process.env), input, encoding: "utf8", timeout: 10_000, windowsHide: true,
+        windowsVerbatimArguments: true, // Windows only. Else Node puts a backslash before each quote as well.
+      });
+      if (said.error || said.status !== 0) throw new CliError("gate", `the tool gate does not run: ${said.error ? reasonOf(said.error) : `exit ${said.status}`}`);
+      if (event(said.stdout).decision !== "deny") throw new CliError("gate", "the tool gate does not refuse");
+    }
+  }
+}
 let gateWorks = false;
 
-/** agy ignores a hook that does not run, so the hook has to prove itself once before anything relies on it. */
+/**
+ * agy ignores a hook that does not run, so the hook has to prove itself before
+ * anything relies on it: once, or where it is a file of this job, in every job.
+ */
 function installGate(jobDir: string) {
-  if (!gateWorks) {
-    let decision: unknown;
-    try {
-      const input = '{"toolCall":{"name":"run_command"}}';
-      decision = JSON.parse(execFileSync(process.execPath, [GATE], { input, encoding: "utf8", timeout: 10_000, env: {} as NodeJS.ProcessEnv })).decision;
-    } catch (err) {
-      throw new CliError("gate", `the tool gate does not run: ${reasonOf(err)}`);
-    }
-    if (decision !== "deny") throw new CliError("gate", "the tool gate does not refuse");
-    gateWorks = true;
-  }
   const dir = path.join(jobDir, ".agents");
   mkdirSync(dir, { mode: 0o700 });
-  const command = [process.execPath, GATE].map(quote).join(" ");
+  const hook = buildHook([process.execPath, GATE]);
+  if (!gateWorks || hook.script !== null) proveGate(hook, dir);
+  gateWorks = true;
+  const { command } = hook;
   const hooks = { "pantry-gate": { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command, timeout: 15 }] }] } };
   writeFileSync(path.join(dir, "hooks.json"), JSON.stringify(hooks), { mode: 0o600 });
 }
@@ -222,10 +288,9 @@ async function admitAgy(cli: CliSettings, run: Run): Promise<() => void> {
 
 /** agy has a mode that bills an API key. It is chosen in its settings file, which is only absent, or readable and without that choice. */
 function checkAgySettings() {
-  const file = path.join(process.env.HOME || homedir(), ".gemini", "antigravity-cli", "settings.json");
   let settings: any;
   try {
-    settings = JSON.parse(readSignInFile(file).bytes.toString("utf8"));
+    settings = JSON.parse(readSignInFile(homeOf(), ".gemini", "antigravity-cli", "settings.json").bytes.toString("utf8"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     // Not the message of a parse error: it quotes the file.
@@ -443,9 +508,10 @@ function codexHome(jobDir: string, timeoutMs: number): string {
   };
   let bytes: Buffer, auth: any;
   try {
-    const file = readSignInFile(path.join(process.env.CODEX_HOME || path.join(homedir(), ".codex"), "auth.json"));
-    if (process.getuid && file.stat.uid !== process.getuid()) refuse("belongs to another user");
-    if ((file.stat.mode & 0o077) !== 0) refuse("other users have access to it (it should be mode 600)");
+    const file = process.env.CODEX_HOME ? readSignInFile(process.env.CODEX_HOME, "auth.json") : readSignInFile(homeOf(), ".codex", "auth.json");
+    // Windows has neither: there the folder of the user is closed to other users.
+    if (process.getuid && file.stat.uid !== BigInt(process.getuid())) refuse("belongs to another user");
+    if (process.getuid && (file.stat.mode & 0o077n) !== 0n) refuse("other users have access to it (it should be mode 600)");
     bytes = file.bytes;
     auth = JSON.parse(bytes.toString("utf8"));
   } catch (err) {

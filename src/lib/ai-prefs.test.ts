@@ -2,10 +2,7 @@
 // model .env sets up. The CLI is a stand-in and the network a fake.
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { cliStub } from "./test-cli-stubs.mjs";
+import { BASE_ENV, cliStub, makeTempDir, removeTempDir } from "./test-cli-stubs.mjs";
 import { FAKE_TENANT, stubModules } from "./test-stubs.mjs";
 
 stubModules({ "@/lib/tenant": FAKE_TENANT, "@prisma/client": "export const Prisma = {}" });
@@ -24,13 +21,13 @@ const g = globalThis as Record<string, any>;
 let dir: string, cli: ReturnType<typeof cliStub>, sent: string[], stored: any[], aiPrefs: unknown;
 
 const setEnv = (env: Record<string, string>) => {
-  process.env = { NODE_ENV: "test", PATH: saved.PATH, HOME: dir, DATA_DIR: dir, CLAUDE_BIN: cli.bin, ...env };
+  process.env = { NODE_ENV: "test", ...BASE_ENV, HOME: dir, DATA_DIR: dir, CLAUDE_BIN: cli.bin, AGY_BIN: "/nowhere/agy", CODEX_BIN: "/nowhere/codex", ...env };
 };
 const API = { OPENAI_API_KEY: "test-key" };
 const BOTH = { ...API, AI_SUB_PROVIDER: "claude" };
 
 beforeEach(() => {
-  dir = mkdtempSync(path.join(tmpdir(), "pantry-prefs-"));
+  dir = makeTempDir("prefs");
   cli = cliStub(dir, "claude", { recipes: [RECIPE] });
   setEnv(BOTH);
   sent = [];
@@ -49,7 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   process.env = { ...saved };
   globalThis.fetch = realFetch;
-  rmSync(dir, { recursive: true, force: true });
+  removeTempDir(dir);
 });
 
 /** Nobody was asked anything. Looking at how a CLI is signed in is not asking. */
