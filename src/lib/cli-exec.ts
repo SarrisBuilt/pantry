@@ -21,7 +21,10 @@ const DEAD_WAIT_MS = 5_000;
 export type CliErrorCode =
   | "auth" | "renew" | "tier" | "quota" | "quota_unknown" | "model" | "gate" | "policy" | "not_found" | "timeout" | "too_large" | "crashed";
 
-/** `code` says what went wrong. `detail` is for the server log only and may hold anything the program wrote. */
+/**
+ * `code` says what went wrong. `detail` is for the server log: only Pantry's own
+ * words, codes and names, never what a program wrote, which can hold paths, addresses and tokens.
+ */
 export class CliError extends Error {
   code: CliErrorCode;
   detail: string;
@@ -31,6 +34,14 @@ export class CliError extends Error {
     this.detail = detail;
   }
 }
+
+/** What kind of error it was. Not its message: that quotes paths, or the file that was read. */
+export const reasonOf = (err: unknown) => {
+  const { code, name } = (err ?? {}) as { code?: unknown; name?: unknown };
+  return nameOf(code) || nameOf(name) || "unknown";
+};
+/** A plain name out of what a program wrote, or blank when it is anything more than that. */
+export const nameOf = (v: unknown) => (typeof v === "string" && /^[\w-]{1,40}$/.test(v) ? v : "");
 
 const ALLOWED = [
   "HOME", "PATH", "USER", "LOGNAME", "LANG", "TERM", "TMPDIR",
@@ -255,7 +266,7 @@ export async function runCli<T>({ jobDir, bin, args, timeoutMs, extraEnv, sessio
     child = program;
     const { pid } = program;
     program.on("error", (err: NodeJS.ErrnoException) =>
-      fail(new CliError(["ENOENT", "EACCES"].includes(err.code ?? "") ? "not_found" : "crashed", err.message)),
+      fail(new CliError(["ENOENT", "EACCES"].includes(err.code ?? "") ? "not_found" : "crashed", reasonOf(err))),
     );
     if (pid) {
       live.set(pid, jobDir);

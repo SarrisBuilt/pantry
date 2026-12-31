@@ -231,7 +231,7 @@ test("a household whose saved mode is gone gets no AI, not the other one", async
   aiPrefs = { mode: "subscription" };
   const sum = await findMatchesForItem(HOUSEHOLD, 1, { autoName: true });
   assertExactMatchesSaved();
-  assert.match(summaryLine(sum), /not at Target, Sprouts\. This household's saved AI mode \(Subscription\) is no longer configured in \.env\. Choose an available AI mode/);
+  assert.match(summaryLine(sum), /not at Target, Sprouts\. This household's saved AI mode \(Subscription\) is no longer configured in \.env\. Choose an available AI provider/);
 
   // The other way round. The program is not there: asking it would say so.
   Object.assign(process.env, { AI_PROVIDER: "claude", CLAUDE_BIN: "/nowhere/claude" });

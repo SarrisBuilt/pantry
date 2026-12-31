@@ -38,9 +38,15 @@ async function scoped(householdId, fn, extra = []) {
 const count = async (table, where = "true") => Number((await app.query(`SELECT count(*) FROM public."${table}" WHERE ${where}`)).rows[0].count);
 const deniedByRls = (err) => err.code === "42501" && /row-level security/.test(err.message);
 
+/** What household `n` picked for its AI, different in every field. */
+const aiPrefsOf = (n) => ({
+  enabledSubs: { agy: n === 1, claude: n === 2 }, route: `subscription:${n === 1 ? "agy" : "claude"}`, mode: `home ${n}`,
+  models: { "api:openai": { recipe: `model-${n}`, recipeEffort: n === 1 ? "low" : "max" } },
+});
+
 async function seedHome(n) {
   const one = async (sql, params) => (await admin.query(`${sql} RETURNING id`, params)).rows[0].id;
-  const household = await one(`INSERT INTO public."Household" (name, "ownerEmail", "aiPrefs", "updatedAt") VALUES ($1, 'rls-test@example.com', $2, now())`, [`rls test ${n}`, { mode: `home ${n}` }]);
+  const household = await one(`INSERT INTO public."Household" (name, "ownerEmail", "aiPrefs", "updatedAt") VALUES ($1, 'rls-test@example.com', $2, now())`, [`rls test ${n}`, aiPrefsOf(n)]);
   const home = { household };
   homes.push(home);
   home.member = await one(`INSERT INTO public."Member" ("householdId", email) VALUES ($1, 'rls-test@example.com')`, [household]);
@@ -161,16 +167,48 @@ test("a household cannot change or delete the other's rows", async () => {
 
 test("a household reads and changes its own AI preferences only", async () => {
   const [a, b] = homes;
-  const modes = async () => (await app.query(`SELECT "aiPrefs"->>'mode' AS mode FROM public."Household" WHERE id = ANY($1)`, [[a.household, b.household]])).rows.map((r) => r.mode);
-  const save = (household) => app.query(`UPDATE public."Household" SET "aiPrefs" = '{"mode": "changed"}' WHERE id = $1`, [household]);
-  assert.deepEqual(await scoped(null, modes), []);
+  const both = [[a.household, b.household]];
+  const all = async () => (await app.query(`SELECT "aiPrefs" FROM public."Household" WHERE id = ANY($1)`, both)).rows.map((r) => r.aiPrefs);
+  const having = (what) => app.query(`SELECT id FROM public."Household" WHERE "aiPrefs" @> $1`, [what]);
+  const save = (household, prefs) => app.query(`UPDATE public."Household" SET "aiPrefs" = $2 WHERE id = $1`, [household, prefs]);
+  const changed = { ...aiPrefsOf(1), enabledSubs: { agy: false }, models: { "api:openai": { recipe: "model-1", recipeEffort: "high" } } };
+  assert.deepEqual(await scoped(null, all), []);
   await scoped(a.household, async () => {
-    assert.deepEqual(await modes(), ["home 1"]);
-    assert.equal((await save(b.household)).rowCount, 0, "the other household's");
-    assert.equal((await save(a.household)).rowCount, 1, "its own");
-    assert.deepEqual(await modes(), ["changed"]);
+    assert.deepEqual(await all(), [aiPrefsOf(1)]);
+    // Looking for what the other one turned on, or for its effort, finds nothing either.
+    assert.equal((await having({ enabledSubs: { claude: true } })).rowCount, 0);
+    assert.equal((await having({ models: { "api:openai": { recipeEffort: "max" } } })).rowCount, 0);
+    assert.equal((await save(b.household, changed)).rowCount, 0, "the other household's");
+    assert.equal((await save(a.household, changed)).rowCount, 1, "its own");
+    assert.deepEqual(await all(), [changed]);
   });
-  await scoped(b.household, async () => assert.deepEqual(await modes(), ["home 2"]));
+  await scoped(b.household, async () => assert.deepEqual(await all(), [aiPrefsOf(2)]));
+});
+
+test("two changes of the AI preferences at the same moment are both kept", async () => {
+  const [a, b] = homes;
+  const second = new pg.Client({ connectionString: APP_DATABASE_URL });
+  await second.connect();
+  /** The steps of updateAiPrefs in src/lib/ai-prefs.ts. */
+  const turnOn = async (client, provider) => {
+    await client.query("BEGIN");
+    await client.query(`SET LOCAL app.household_id = '${a.household}'`);
+    await client.query(`SELECT id FROM public."Household" WHERE id = $1 FOR UPDATE`, [a.household]);
+    const { aiPrefs } = (await client.query(`SELECT "aiPrefs" FROM public."Household" WHERE id = $1`, [a.household])).rows[0];
+    await new Promise((r) => setTimeout(r, 100));
+    await client.query(`UPDATE public."Household" SET "aiPrefs" = $2 WHERE id = $1`, [a.household, { ...aiPrefs, enabledSubs: { ...aiPrefs.enabledSubs, [provider]: true } }]);
+    await client.query("COMMIT");
+  };
+  try {
+    await Promise.all([turnOn(app, "claude"), turnOn(second, "codex")]);
+    const prefsOf = async (h) => (await admin.query(`SELECT "aiPrefs" FROM public."Household" WHERE id = $1`, [h.household])).rows[0].aiPrefs;
+    assert.deepEqual(await prefsOf(a), { ...aiPrefsOf(1), enabledSubs: { agy: true, claude: true, codex: true } });
+    assert.deepEqual(await prefsOf(b), aiPrefsOf(2));
+    // The lock does not reach across households.
+    await scoped(a.household, async () => assert.equal((await app.query(`SELECT id FROM public."Household" WHERE id = $1 FOR UPDATE`, [b.household])).rowCount, 0));
+  } finally {
+    await second.end();
+  }
 });
 
 test("rows cannot be created in, or moved to, the other household", async () => {

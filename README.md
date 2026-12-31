@@ -8,7 +8,7 @@
 [![Docker Ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#quickstart)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Keep one household grocery list, track what is actually in your kitchen, compare live prices across your Instacart stores, and fill your carts in one tap without handing your data to a third-party app server. **Pantry** runs on your own machine with PostgreSQL row-level security, drives your own logged-in local Chromium session strictly **fill-only** (it never opens checkout or places an order), and supports **optional AI on any provider**: your own API key (Anthropic, OpenAI, Google Gemini, OpenRouter), free local models via Ollama / LM Studio, or a subscription you already have through the `agy`, `claude`, or `codex` CLI. Zero vendor AI SDKs.
+Keep one household grocery list, track what is actually in your kitchen, compare live prices across your Instacart stores, and fill your carts in one tap without handing your data to a third-party app server. **Pantry** runs on your own machine with PostgreSQL row-level security, drives your own logged-in local Chromium session strictly **fill-only** (it never opens checkout or places an order), and supports **optional AI on any provider**: your own API key (Anthropic, OpenAI, Google Gemini, OpenRouter), free local models via Ollama / LM Studio, or a subscription you already have through the `agy`, `claude`, or `codex` CLI. Keep several connected, and pick the provider, model and effort in the app. Zero vendor AI SDKs.
 
 ![Pantry mobile interface: multi-store grocery list with live prices, fee-aware smart cart planner, and inventory-driven AI dinner recipes](docs/images/ui-strip.jpg)
 
@@ -107,7 +107,7 @@ AI is only used in **two optional places**:
 1. **Dinner recipes** (`/recipes`): generates 4 structured dinner recipes from what is on hand.
 2. **Cross-store close-match search** ("Find at other stores"): strips store brands into a search query, auto-names pasted links, and picks the closest match when another store does not carry the exact same product ID.
 
-Pantry talks directly to whichever provider you choose: over HTTP with Node 24's built-in `fetch` (zero vendor AI SDKs), or through a CLI on the same machine that is signed in to your subscription. Fill in **one** API choice in `.env` (if you set more than one, set `AI_PROVIDER` to choose which to bill), a subscription CLI, or [one of each](#api-key-and-subscription-side-by-side):
+Pantry talks directly to whichever provider you choose: over HTTP with Node 24's built-in `fetch` (zero vendor AI SDKs), or through a CLI on the same machine that is signed in to your subscription. Set up one, or [as many as you like](#several-providers-at-once) and switch between them in the app:
 
 | Provider | `.env` setting | Default recipe / matcher model | Billing |
 |---|---|---|---|
@@ -116,15 +116,29 @@ Pantry talks directly to whichever provider you choose: over HTTP with Node 24's
 | **Google Gemini** | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` | Direct Google AI API rates |
 | **OpenAI** | `OPENAI_API_KEY` | `gpt-6-luna` | Direct OpenAI API rates |
 | **Anthropic** | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` / `claude-haiku-4-5` | Direct Anthropic API rates |
-| **Antigravity CLI** | `AI_PROVIDER=agy` | `Gemini Helium (High)` | Your subscription (not tracked here) |
-| **Claude CLI** | `AI_PROVIDER=claude` | `sonnet` | Your subscription (not tracked here) |
-| **Codex CLI** | `AI_PROVIDER=codex` | `gpt-6-astra` | Your subscription (not tracked here) |
+| **Antigravity CLI** | Turn on in the app, or `AI_PROVIDER=agy` | `Gemini Helium (High)` | Your subscription (not tracked here) |
+| **Claude CLI** | Turn on in the app, or `AI_PROVIDER=claude` | `sonnet` | Your subscription (not tracked here) |
+| **Codex CLI** | Turn on in the app, or `AI_PROVIDER=codex` | `gpt-6-astra` | Your subscription (not tracked here) |
 
-- **Pick models in the app:** **Stores & settings** has a recipe model and a matcher model, saved per household, and **Recipes** has a picker for a single batch. The list holds Pantry's own suggestions for the provider plus whatever you add in `AI_MODELS` (comma separated, 20 in all).
-- **Defaults in `.env`:** `AI_MODEL` (both jobs), `AI_RECIPE_MODEL`, or `AI_MATCHER_MODEL`. A model picked in the app wins while it is still on the list.
+- **Pick provider, model and effort in the app:** **Stores & settings** has the active provider and a model and effort for each job (recipes and matching), saved per household. **Recipes** has the same pickers for a single batch.
+- **Effort** is how hard a model thinks first. The app shows exactly the levels each model has, and no effort picker for a model without one:
+
+  | Provider | Effort levels |
+  |---|---|
+  | Antigravity CLI | Part of the model name, such as `Gemini Neon (XHigh)`. The list is the one `agy` itself reports. |
+  | Claude CLI | `sonnet`, `opus`: `low`, `medium`, `high`, `xhigh`, `max`. `haiku`: none. |
+  | Codex CLI | `gpt-6-astra`: `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. `gpt-5.6-luna`: the same without `ultra`. |
+  | Anthropic | `claude-sonnet-4-6`: `low`, `medium`, `high`, `max`. The 5.5 and 5.6 models: also `xhigh`. `claude-haiku-4-5`: none. |
+  | OpenAI | `low`, `medium`, `high`, `xhigh` |
+  | Google Gemini | `gemini-3.5-flash-lite`: `minimal`, `low`, `medium`, `high`. `gemini-3.8-flash`: the same without `minimal`. |
+  | Models you add yourself | None, unless you list what they take in `AI_CUSTOM_EFFORTS` (or one provider's own, such as `COMPATIBLE_CUSTOM_EFFORTS=low,medium,high`). Pantry does not guess. |
+
+  Every model with levels also has `default`, which sends nothing and leaves it to the provider. Without a pick, the Claude CLI starts on `high`, the Codex CLI on `medium`, and the APIs on `default`. Higher levels take longer and use more of your plan or budget.
+- **More models:** `AI_MODELS` adds to the list of the default provider, and `ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`, `COMPATIBLE_MODELS`, `CLAUDE_MODELS` or `CODEX_MODELS` to that of one provider (comma separated, 50 per provider in all).
+- **Defaults in `.env`:** `AI_MODEL` (both jobs), `AI_RECIPE_MODEL`, or `AI_MATCHER_MODEL`, and `AI_EFFORT` (or one provider's own, such as `CLAUDE_EFFORT`). What is picked in the app wins while it is still on the list.
 - For `AI_BASE_URL`, include the API prefix (usually `/v1`, e.g. `http://127.0.0.1:11434/v1` for local Ollama or `https://openrouter.ai/api/v1` for OpenRouter) and leave off `/chat/completions`. With Docker, use `http://host.docker.internal:11434/v1` for a server on the same machine (see [Local models with Docker](#local-models-with-docker)).
 - `AI_OUTPUT_MODE` (for `AI_BASE_URL` only) defaults to `auto` (`json_schema` first, falling back once to `json_object` if unsupported); you can also set `json_schema`, `json_object`, or `prompt`. Use `prompt` if your server refuses both formats.
-- **Stores & settings** shows which provider Pantry read from `.env` (it does not test the connection).
+- **Stores & settings** shows whether each subscription CLI is connected. API providers are read from `.env` and their connection is not tested.
 - After editing `.env`, restart the app (local Node) or recreate its container (Docker); a plain `docker compose restart` keeps the old settings:
 
   ```bash
@@ -135,32 +149,38 @@ Pantry talks directly to whichever provider you choose: over HTTP with Node 24's
 
 ### Subscription CLIs (local Node only)
 
-If you already pay for a plan that comes with the Antigravity (`agy`), Claude Code (`claude`), or Codex (`codex`) CLI, Pantry can ask it instead of an API. Install the CLI on the machine that runs Pantry, sign in with your subscription as the same user, and name it in `.env`:
+If you already pay for a plan that comes with the Antigravity (`agy`), Claude Code (`claude`), or Codex (`codex`) CLI, Pantry can ask it instead of an API. Install the CLI on the machine that runs Pantry, sign in with your subscription as the same user, then open **Stores & settings** and turn it on. Nothing has to be set in `.env`.
 
-```env
-AI_PROVIDER=claude
-```
+- **Off until you say so:** the page shows which CLIs are installed and signed in, with a switch for each. Being installed is not enough to be used. Looking at a CLI only reads its help text, sign-in, plan and model list; it is never asked a question for that, and the answer is kept for about 15 seconds (**Refresh** asks again).
+- **The switch wins over `.env`:** naming a CLI in `AI_PROVIDER`, `AI_SUB_PROVIDER` or `AI_SUB_PROVIDERS` turns it on for a household that never touched the switch. Once somebody has, their choice holds, also after a restart or a change of `.env`.
+- **Turning off the one in use pauses AI:** recipes and close matches stop until somebody picks and saves another provider. The same happens when the CLI is no longer signed in, or when the API key of the saved provider is removed from `.env`. Pantry never moves to another provider on its own.
 
-Nothing happens just because a CLI is installed. The Docker image contains none of them, so this needs [Pantry on local Node](#run-directly-with-node-24).
+The Docker image contains none of the CLIs, so this needs [Pantry on local Node](#run-directly-with-node-24).
 
 - **No API key, no fallback:** the CLI gets a short list of environment variables and none of your keys. When it fails, or the plan is used up, Pantry says so and stops; it never turns to an API key.
 - **Checked before each question:** the sign-in has to prove to be a subscription (`claude auth status`, `codex login status`, or the plan and quota `agy` reports). An API-key sign-in, a plan Pantry does not know, or an answer it cannot read ends the run before anything is sent.
-- **Codex works from a copy of its sign-in:** each run gets a checked, private snapshot of `auth.json` from `CODEX_HOME` (default `~/.codex`), and nothing else from that folder. The file has to be a regular file (not a link) with mode `600`. A sign-in kept only in the system keyring is not supported. Renewals are not made on the copy, so when the session is about to expire Pantry asks you to run `codex` once; if that is not enough, run `codex login` again.
+- **Codex works from a copy of its sign-in:** each run gets a checked, private snapshot of `auth.json` from `CODEX_HOME` (default `~/.codex`), and nothing else from that folder; `AGENTS.md` files in folders above are not read either. The file has to be a regular file (not a link) with mode `600`. A sign-in kept only in the system keyring is not supported. Renewals are not made on the copy, so when the session is about to expire Pantry asks you to run `codex` once; if that is not enough, run `codex login` again.
 - **No tools:** each run gets an empty private folder under `./data/tmp`, with built-in tools, MCP servers, hooks, and personal settings turned off. A tool that starts anyway gets the program killed at once. The first time a CLI is used, Pantry reads its `--help` and refuses a version that lacks one of the flags this depends on.
 - **Usage is not tracked here:** look at your plan's own usage page. For `agy`, Pantry stops at 3% of the quota left (`AGY_QUOTA_RESERVE`; `0` uses it all), and `AGY_REQUIRE_TIER` can insist on a plan by name.
 - **Not in PATH?** Set `AGY_BIN`, `CLAUDE_BIN`, or `CODEX_BIN` to the full path.
 
-### API key and subscription side by side
+### Several providers at once
 
-Set up an API provider as usual, and add the CLI as `AI_SUB_PROVIDER`:
+List the API providers to offer, fill in the key of each, and turn on the CLIs you want in the app (or name them here):
 
 ```env
+AI_API_PROVIDERS=anthropic,openai
 ANTHROPIC_API_KEY=your-key
-AI_SUB_PROVIDER=codex
+OPENAI_API_KEY=your-other-key
+AI_SUB_PROVIDERS=claude,codex
 AI_MODE=subscription
 ```
 
-**Stores & settings** then has a switch between **Subscription** and **API**, saved per household, with separate models for each. When the mode a household saved is later removed from `.env`, its AI features stop until somebody picks a mode again; Pantry never moves to the other one on its own. `AI_MODE` is where a household starts (`subscription` when blank). The CLI's models are set with `AI_SUB_MODEL`, `AI_SUB_RECIPE_MODEL`, `AI_SUB_MATCHER_MODEL`, and `AI_SUB_MODELS`.
+**Stores & settings** then has all of them under **Active provider**, each with its own saved models and efforts, and **Recipes** can use another one for a single batch. No restart is needed to switch.
+
+- **Where a household starts:** `AI_MODE` picks the kind (`subscription` when blank and a CLI is named). Of each kind it is the first one listed, unless `AI_PROVIDER` or `AI_SUB_PROVIDER` names one. With `AI_MODE=subscription`, a CLI turned on in the app counts as well as one named here. With neither, AI stays off, also when there is an API key.
+- **Shared model settings:** `AI_MODEL` and the like are about the default API provider; `AI_SUB_MODEL`, `AI_SUB_RECIPE_MODEL`, `AI_SUB_MATCHER_MODEL`, and `AI_SUB_MODELS` about the default CLI next to it. When `.env` names no CLI, they are about the one a household turned on and uses, and without an API provider so are `AI_MODEL` and the like. A model of another maker is passed over there.
+- **Only one key, as before:** with a single key set, or `AI_PROVIDER` naming one, `AI_API_PROVIDERS` can stay blank. With more than one key and neither of the two, Pantry asks you to choose, since guessing could bill the wrong account.
 
 ### Local models with Docker
 
@@ -255,13 +275,19 @@ Real environment variables always override `.env`.
 | `APP_DB_PASSWORD` | *(required)* | Password for restricted `app_user` (12 to 128 URL-safe chars). |
 | `APP_DATABASE_URL` | *(local Node)* | Runtime `app_user` connection string (Docker sets this automatically). |
 | `HOUSEHOLD_ID`, `SEED_HOUSEHOLD_NAME`, `SEED_OWNER_EMAIL` | `1`, `My Household`, `owner@example.com` | Single household seeded once on first init. |
-| `AI_PROVIDER` | *(auto)* | Optional: `anthropic`, `openai`, `gemini`, or `openai-compatible` (required if multiple keys/URLs are set). Or `agy`, `claude`, or `codex` to use only that subscription CLI (local Node). |
+| `AI_PROVIDER` | *(auto)* | Optional: `anthropic`, `openai`, `gemini`, or `openai-compatible` (with multiple keys/URLs set, this or `AI_API_PROVIDERS` is required). Or `agy`, `claude`, or `codex` to use only that subscription CLI (local Node). |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | *(empty)* | Set one cloud provider key to enable optional AI recipes and close-match search. |
 | `AI_BASE_URL`, `AI_API_KEY`, `AI_OUTPUT_MODE` | *(empty)*, *(empty)*, `auto` | OpenAI-compatible API prefix (e.g. `http://127.0.0.1:11434/v1` for Ollama, or `http://host.docker.internal:11434/v1` from Docker) + optional key + output mode (`auto`, `json_schema`, `json_object`, `prompt`). |
 | `AI_MODEL`, `AI_RECIPE_MODEL`, `AI_MATCHER_MODEL` | *(provider default)* | Optional model overrides (`AI_MODEL` or `AI_RECIPE_MODEL` required with `AI_BASE_URL`). |
-| `AI_MODELS` | *(empty)* | More models to offer in the app, comma separated (20 in all, Pantry's own list included). |
-| `AI_SUB_PROVIDER`, `AI_MODE` | *(empty)*, `subscription` | A subscription CLI (`agy`, `claude`, `codex`) next to an API provider, and which of the two (`api`, `subscription`) is the default. |
-| `AI_SUB_MODEL`, `AI_SUB_RECIPE_MODEL`, `AI_SUB_MATCHER_MODEL`, `AI_SUB_MODELS` | *(CLI default)* | The model settings of `AI_SUB_PROVIDER`. |
+| `AI_API_PROVIDERS` | *(empty)* | Several API providers to switch between in the app, comma separated. Each needs its key or URL. |
+| `AI_MODELS` | *(empty)* | More models to offer in the app, comma separated (50 in all, Pantry's own list included). |
+| `ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`, `COMPATIBLE_MODELS`, `AGY_MODELS`, `CLAUDE_MODELS`, `CODEX_MODELS` | *(empty)* | The same for one provider. |
+| `AI_EFFORT` | *(model default)* | How hard models think to start with: `default`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra`, wherever a model has that level. |
+| `ANTHROPIC_EFFORT`, `OPENAI_EFFORT`, `GEMINI_EFFORT`, `COMPATIBLE_EFFORT`, `CLAUDE_EFFORT`, `CODEX_EFFORT` | *(empty)* | The same for one provider. |
+| `AI_CUSTOM_EFFORTS` | *(empty)* | The efforts that models you added take, comma separated. Blank: none are offered for them. Also per provider, such as `COMPATIBLE_CUSTOM_EFFORTS`. |
+| `AI_SUB_PROVIDER`, `AI_SUB_PROVIDERS` | *(empty)* | One or several subscription CLIs (`agy`, `claude`, `codex`) that are on without anybody turning them on in the app. |
+| `AI_MODE` | `subscription` | With both kinds set up, the one a household starts with: `api` or `subscription`. |
+| `AI_SUB_MODEL`, `AI_SUB_RECIPE_MODEL`, `AI_SUB_MATCHER_MODEL`, `AI_SUB_MODELS` | *(CLI default)* | The model settings of the default subscription CLI. |
 | `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | Program name or full path of each CLI. |
 | `AGY_QUOTA_RESERVE`, `AGY_REQUIRE_TIER` | `0.03`, *(empty)* | `agy` only: share of the quota to leave unused (`0` uses it all), and a plan name to insist on. |
 | `CRON_SECRET` | *(empty)* | Enables `POST /api/cron/scout` (`x-cron-secret` header) for overnight price refreshes. |
@@ -295,14 +321,14 @@ npm test
 # Lint and production build
 npm run lint && npm run build
 
-# 12 live PostgreSQL RLS, role-ownership, and store-slug-trigger integration tests
+# 13 live PostgreSQL RLS, role-ownership, and store-slug-trigger integration tests
 npm run test:rls
 ```
 
 - `src/lib/instacart-bot.mjs` + `src/lib/navigation-guard.mjs` hold the fill-only Playwright engine and pre-request redirect/popup guards.
 - `src/lib/optimizer.ts` holds the fee-aware subset-enumeration cart planner (heuristic, up to 12 enabled stores; items are assigned greedily per subset, so the plan is always shown for review first).
 - `src/lib/ai.ts`, `src/lib/recipes.ts`, and `src/lib/meal-profile.ts` hold the zero-SDK provider-agnostic AI client and household recipe prompts.
-- `src/lib/cli-providers.ts`, `src/lib/cli-exec.ts`, and `src/lib/agy-gate.mjs` run the subscription CLIs: sign-in checks, no tools, one private folder per run. `src/lib/ai-prefs.ts` holds what each household picked.
+- `src/lib/cli-providers.ts`, `src/lib/cli-exec.ts`, and `src/lib/agy-gate.mjs` run the subscription CLIs: sign-in checks, no tools, one private folder per run. `src/lib/ai-prefs.ts` holds what each household turned on and picked.
 - `prisma/rls.sql` + `scripts/init-db.mjs` enforce strict dual-role tenant isolation.
 
 ## License

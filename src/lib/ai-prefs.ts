@@ -1,57 +1,222 @@
+import "server-only";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { getAiStatus, type AiChoice, type AiMode, type AiStatus } from "@/lib/ai";
+import {
+  checkSubscriptions, CLI_NAMES, findModel, getEnvAi, providerLabel,
+  type AiChoice, type AiProvider, type AiRole, type AiStatus, type AiTarget, type Subscription,
+} from "@/lib/ai";
+import type { CliProvider } from "@/lib/cli-providers";
+import { withHouseholdScope } from "@/lib/tenant";
 
-// What a household picked in Stores & settings, kept in Household.aiPrefs. It
-// only ever chooses among what .env sets up. A model that is not on offer any
-// more is ignored, and the .env default counts again. A mode is not: the other
-// one is paid for in another way, so AI stops until somebody picks again.
+// What a household turned on and picked in Stores & settings, kept in
+// Household.aiPrefs. API providers come from .env alone. A subscription is on
+// when the household says so, else when .env names it, else off. A saved model
+// or effort that is not on offer any more is ignored, and the default counts
+// again. A saved provider is not: another one is paid for in another way, so AI
+// stops until somebody picks again.
 
 const optional = <T extends z.ZodType>(schema: T) => schema.optional().catch(undefined);
+/** Something unreadable under a name is a no: only a clear yes turns a subscription on. */
+const onOff = z.boolean().optional().catch(false);
 const Prefs = z.object({
+  enabledSubs: optional(z.object({ agy: onOff, claude: onOff, codex: onOff })),
+  /** `${mode}:${provider}`. Households that saved before there was one have only a mode. */
+  route: optional(z.string()),
   mode: optional(z.enum(["api", "subscription"])),
-  /** By `${mode}:${provider}`, so that each provider keeps its own picks. */
-  models: optional(z.record(z.string(), z.object({ recipe: optional(z.string()), matcher: optional(z.string()) }).catch({}))),
+  /** By route, so that each provider keeps its own picks. */
+  models: optional(
+    z.record(
+      z.string(),
+      z.object({ recipe: optional(z.string()), recipeEffort: optional(z.string()), matcher: optional(z.string()), matcherEffort: optional(z.string()) }).catch({}),
+    ),
+  ),
 });
 export type AiPrefs = z.infer<typeof Prefs>;
 
 /** Read stored preferences: anything missing or malformed is as if it was never picked. */
 export const readAiPrefs = (json: unknown): AiPrefs => Prefs.catch({}).parse(json);
 
-/** The mode this household picked is gone. `choices` is what it can pick instead. */
-type AiUnavailable = { state: "unavailable"; savedMode: AiMode; error: string; choices: AiChoice[] };
+const routeOf = (provider: CliProvider) => `subscription:${provider}`;
 
-/** The AI status as this household has it: its mode, and its models in every choice. */
-export function aiForHousehold(json: unknown): AiStatus | AiUnavailable {
-  const ai = getAiStatus();
-  if (ai.state !== "ready") return ai;
-  const prefs = readAiPrefs(json);
-  const choices = ai.choices.map((c): AiChoice => {
-    const saved = prefs.models?.[c.key];
-    const pick = (model: string | undefined, fallback: string) => (model && c.models.includes(model) ? model : fallback);
-    return { ...c, recipeModel: pick(saved?.recipe, c.recipeModel), matcherModel: pick(saved?.matcher, c.matcherModel) };
-  });
-  const mode = prefs.mode ?? ai.mode;
-  const active = choices.find((c) => c.mode === mode);
-  if (!active) {
-    const name = mode === "api" ? "API" : "Subscription";
-    const error = `This household's saved AI mode (${name}) is no longer configured in .env. Choose an available AI mode in Stores & settings to resume AI features.`;
-    return { state: "unavailable", savedMode: mode, error, choices };
-  }
-  return { state: "ready", ...active, choices };
+/** The routes .env names. */
+const envKeys = () => {
+  const env = getEnvAi();
+  return env.state === "ok" ? env.choices.map((c) => c.key) : [];
+};
+
+/** The subscriptions that are on for this household, connected or not. */
+export function enabledSubs(json: unknown): CliProvider[] {
+  const saved = readAiPrefs(json).enabledSubs;
+  const named = envKeys();
+  return CLI_NAMES.filter((p) => saved?.[p] ?? named.includes(routeOf(p)));
 }
 
+/** What this household set AI to use is not there. `choices` is what it can pick instead. */
+type AiUnavailable = { state: "unavailable"; error: string; choices: AiChoice[] };
+export type HouseholdAi = AiStatus | AiUnavailable;
+
+/**
+ * The route this household is on, whether it can be used or not: the one it
+ * saved, else the one .env starts with. When that is to be a subscription and
+ * .env names none, it is the only one the household has on; with several on it
+ * has to say which. One that saved only a mode, before
+ * there were several providers in one, stays where it is as long as there is no
+ * doubt which that was: a single one, in .env and in its saved models alike.
+ */
+function currentRoute(prefs: AiPrefs): string | undefined {
+  if (prefs.route) return prefs.route;
+  if (!prefs.mode) {
+    const env = getEnvAi();
+    if (env.state === "invalid") return undefined;
+    const on = env.needsSubscription ? enabledSubs(prefs) : [];
+    return env.start ?? (on.length === 1 ? routeOf(on[0]) : undefined);
+  }
+  const candidates = legacyRoutes(prefs);
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+function legacyRoutes(prefs: AiPrefs): string[] {
+  const known = [...envKeys(), ...Object.keys(prefs.models ?? {})];
+  return [...new Set(known)].filter((key) => key.startsWith(`${prefs.mode}:`));
+}
+
+/** Why the household's own route cannot be used. */
+function whyGone(route: string | undefined, prefs: AiPrefs, on: CliProvider[], subs: Subscription[]): string {
+  if (!route) {
+    if (!prefs.mode) return "No AI provider is picked yet.";
+    const saved = `This household's saved AI mode (${prefs.mode === "api" ? "API" : "Subscription"})`;
+    return legacyRoutes(prefs).length ? `${saved} does not say which of several providers to use.` : `${saved} is no longer configured in .env.`;
+  }
+  const cli = CLI_NAMES.find((p) => routeOf(p) === route);
+  if (!cli) {
+    const known = (["anthropic", "openai", "gemini", "openai-compatible"] satisfies AiProvider[]).find((p) => `api:${p}` === route);
+    return `This household's AI is set to ${known ? `${providerLabel(known)} (API)` : "a provider Pantry does not know"}, which is no longer configured in .env.`;
+  }
+  const set = `This household's AI is set to ${providerLabel(cli)}, which is`;
+  if (on.includes(cli)) return `${set} not connected. ${subs.find((s) => s.provider === cli)?.note ?? ""}`.trim();
+  return prefs.enabledSubs?.[cli] === false ? `${set} turned off.` : `${set} no longer configured in .env.`;
+}
+
+/**
+ * The AI status as this household has it: its provider, and its models and
+ * efforts in every choice. `subs`: how the subscriptions are doing, from
+ * checkSubscriptions, for at least the ones it has on.
+ */
+export function householdAi(json: unknown, subs: Subscription[]): HouseholdAi {
+  const env = getEnvAi();
+  if (env.state === "invalid") return env;
+  const prefs = readAiPrefs(json);
+  const on = enabledSubs(json);
+  if (env.needsSubscription && !on.length) return { state: "invalid", error: env.needsSubscription };
+  if (!env.choices.length && !on.length && !prefs.route) return { state: "disabled" };
+
+  // What was saved, else what .env starts with. Never whatever happens to be left.
+  const route = currentRoute(prefs);
+  // Shared model settings are about one CLI: the one in use, or the only one.
+  const main = on.find((p) => routeOf(p) === route) ?? (on.length === 1 ? on[0] : undefined);
+  const usable = [
+    ...on.flatMap((p) => subs.find((s) => s.provider === p)?.[main && p !== main ? "alone" : "choice"] ?? []),
+    ...env.choices.filter((c) => c.mode === "api"),
+  ];
+  const choices = usable.map((c): AiChoice => {
+    const saved = prefs.models?.[c.key];
+    const pick = (role: AiRole) => {
+      const model = findModel(c.models, saved?.[role]);
+      if (!model) return [c[`${role}Model`], c[`${role}Effort`]];
+      const effort = saved?.[`${role}Effort`];
+      return [model.id, effort && model.efforts.includes(effort) ? effort : model.defaultEffort];
+    };
+    const [[recipeModel, recipeEffort], [matcherModel, matcherEffort]] = [pick("recipe"), pick("matcher")];
+    return { ...c, recipeModel, recipeEffort, matcherModel, matcherEffort };
+  });
+
+  const active = choices.find((c) => c.key === route);
+  if (active) return { state: "ready", ...active, choices };
+  const error = `${whyGone(route, prefs, on, subs)} Choose an available AI provider in Stores & settings to resume AI features.`;
+  return { state: "unavailable", error, choices };
+}
+
+/** The same, after checking the subscriptions this household has on. Not for inside a transaction: it can start programs. */
+export async function aiForHousehold(json: unknown): Promise<HouseholdAi> {
+  return householdAi(json, getEnvAi().state === "invalid" ? [] : await checkSubscriptions(enabledSubs(json)));
+}
+
+// ---------------------------------------------------------------------------
+// Picking
+
+/** One model and effort out of a choice, or why not. Blank: what the choice has for the role. */
+function settle(choice: AiChoice, role: AiRole, askedModel: string, askedEffort: string): { model: string; effort: string } | { error: string } {
+  const own = choice[`${role}Model`];
+  const model = findModel(choice.models, askedModel || own);
+  if (!model) return { error: `That model is not on the list for ${choice.label}. Reload the page and pick another one.` };
+  const effort = askedEffort || (model.id === own ? choice[`${role}Effort`] : model.defaultEffort);
+  if (model.efforts.length ? !model.efforts.includes(effort) : effort) {
+    return { error: `${model.label} does not have that effort level. Reload the page and pick again.` };
+  }
+  return { model: model.id, effort };
+}
+
+/** What a form asks for. Blank or missing: what the household saved. */
+export type AiPick = { choice?: string; model?: string; effort?: string };
+
+/** Who answers one request of this household, held to what it has on. Anything else is refused, never replaced. */
+export function targetFor(ai: Extract<HouseholdAi, { state: "ready" }>, role: AiRole, pick: AiPick = {}): { target: AiTarget } | { error: string } {
+  const choice = ai.choices.find((c) => c.key === (pick.choice || ai.key));
+  if (!choice) return { error: "That AI provider is turned off or not connected any more. Reload the page and pick again." };
+  const settled = settle(choice, role, pick.model ?? "", pick.effort ?? "");
+  return "error" in settled ? settled : { target: Object.freeze({ mode: choice.mode, provider: choice.provider, ...settled }) };
+}
+
+type Change = { prefs: AiPrefs } | { error: string };
+
 /** The preferences with one form's picks added, or why they cannot be saved. */
-export function changeAiPrefs(
-  json: unknown,
-  picked: { choice: unknown; recipe: unknown; matcher: unknown },
-): { prefs: AiPrefs } | { error: string } {
-  const ai = getAiStatus();
-  const choice = ai.state === "ready" ? ai.choices.find((c) => c.key === picked.choice) : undefined;
-  if (ai.state !== "ready" || !choice) return { error: "That AI provider is not set up any more. Reload the page and try again." };
-  const recipe = choice.models.find((m) => m === picked.recipe);
-  const matcher = choice.models.find((m) => m === picked.matcher);
-  if (!recipe || !matcher) return { error: `That model is not on the list for ${choice.label}. Reload the page and try again.` };
-  // The mode is kept even when it was the only one: saving is agreeing to how it
-  // is paid for, and a later change of .env must not move the household to another.
-  return { prefs: { mode: choice.mode, models: { ...readAiPrefs(json).models, [choice.key]: { recipe, matcher } } } };
+export function changeAiPrefs(json: unknown, picked: Record<"choice" | "recipe" | "recipeEffort" | "matcher" | "matcherEffort", unknown>, subs: Subscription[]): Change {
+  const ai = householdAi(json, subs);
+  const choice = "choices" in ai ? ai.choices.find((c) => c.key === picked.choice) : undefined;
+  if (!choice) return { error: "That AI provider is not available any more. Reload the page and try again." };
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  if (!text(picked.recipe) || !text(picked.matcher)) return { error: `Pick a model from the list for ${choice.label}.` };
+  const recipe = settle(choice, "recipe", text(picked.recipe), text(picked.recipeEffort));
+  if ("error" in recipe) return recipe;
+  const matcher = settle(choice, "matcher", text(picked.matcher), text(picked.matcherEffort));
+  if ("error" in matcher) return matcher;
+  const prefs = readAiPrefs(json);
+  const models = {
+    recipe: recipe.model, ...(recipe.effort && { recipeEffort: recipe.effort }),
+    matcher: matcher.model, ...(matcher.effort && { matcherEffort: matcher.effort }),
+  };
+  // The route is kept even when it was the only one: saving is agreeing to how
+  // it is paid for, and a later change of .env must not move the household to
+  // another.
+  return { prefs: { ...prefs, route: choice.key, mode: choice.mode, models: { ...prefs.models, [choice.key]: models } } };
+}
+
+/** The preferences with one subscription turned on or off, or why it cannot be. Off always works; on takes a connected one. */
+export function changeSubscription(json: unknown, cli: CliProvider, on: boolean, subs: Subscription[]): Change {
+  const sub = subs.find((s) => s.provider === cli);
+  if (on && !sub?.connected) return { error: `${providerLabel(cli)} stays off: it is not connected. ${sub?.note ?? ""}`.trim() };
+  const prefs = readAiPrefs(json);
+  const own = routeOf(cli);
+  const current = currentRoute(prefs);
+  const env = getEnvAi();
+  let route: string | undefined;
+  // Without one that .env starts with, the first CLI turned on is also the one
+  // to use, and it stays that when others follow.
+  if (on && !prefs.route && !prefs.mode && env.state === "ok" && !env.start) route = current ?? (enabledSubs(json).length ? undefined : own);
+  // Turned off, AI waits for a new pick, also when .env stops naming this one
+  // and what is left there is an API key.
+  if (!on && current === own) route = own;
+  return { prefs: { ...prefs, enabledSubs: { ...prefs.enabledSubs, [cli]: on }, ...(route && { route, mode: "subscription" as const }) } };
+}
+
+/** Saves what `change` makes of this household's preferences, unless it finds an error. */
+export async function updateAiPrefs(householdId: number, change: (json: unknown) => Change): Promise<Change> {
+  return withHouseholdScope(householdId, async (tx) => {
+    // Locked before it is read, so that two changes at the same moment build on
+    // each other and neither is lost.
+    await tx.$queryRaw`SELECT id FROM public."Household" WHERE id = ${householdId} FOR UPDATE`;
+    const { aiPrefs } = await tx.household.findUniqueOrThrow({ where: { id: householdId } });
+    const out = change(aiPrefs);
+    if ("prefs" in out) await tx.household.update({ where: { id: householdId }, data: { aiPrefs: out.prefs as Prisma.InputJsonObject } });
+    return out;
+  });
 }

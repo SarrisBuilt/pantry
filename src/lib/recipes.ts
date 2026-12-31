@@ -1,8 +1,8 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { AI_SETUP_HINT, generateStructuredJson, getAiStatus } from "@/lib/ai";
-import { aiForHousehold } from "@/lib/ai-prefs";
+import { AI_SETUP_HINT, generateStructuredJson, MAX_RUN_MS } from "@/lib/ai";
+import { aiForHousehold, targetFor, type AiPick } from "@/lib/ai-prefs";
 import { buildRecipePrompt, readMealProfile } from "@/lib/meal-profile";
 import { withHouseholdScope } from "@/lib/tenant";
 
@@ -47,18 +47,8 @@ export type GeneratedRecipe = z.infer<typeof BaseRecipe> & { kidAppeal?: string 
 export const recipeBatch = (hasKids: boolean): z.ZodType<{ recipes: GeneratedRecipe[] }> =>
   z.object({ recipes: z.array(hasKids ? FamilyRecipe : BaseRecipe) });
 
-/**
- * `model`: one of the household's active models, for this batch only. `choice`:
- * the key of the AI choice it was picked from, refused when that has changed.
- */
-export async function generateRecipes(
-  householdId: number,
-  opts: { model?: string; choice?: string } = {},
-): Promise<{ recipes: GeneratedRecipe[] } | { error: string }> {
-  const status = getAiStatus();
-  if (status.state === "disabled") return { error: `${AI_SETUP_HINT} to generate recipes.` };
-  if (status.state === "invalid") return { error: status.error };
-
+/** `pick`: a provider, model and effort for this batch only, out of what the household has on. Blank parts: what it saved. */
+export async function generateRecipes(householdId: number, pick: AiPick = {}): Promise<{ recipes: GeneratedRecipe[] } | { error: string }> {
   const ctx = await withHouseholdScope(householdId, async (tx) => {
     const household = await tx.household.findUniqueOrThrow({ where: { id: householdId } });
     const items = await tx.item.findMany({ where: { onHand: { gt: 0 } }, orderBy: { name: "asc" } });
@@ -67,16 +57,14 @@ export async function generateRecipes(
       orderBy: { createdAt: "desc" },
       take: 30,
     });
-    return { profile: readMealProfile(household.mealProfile), ai: aiForHousehold(household.aiPrefs), items, history };
+    return { profile: readMealProfile(household.mealProfile), aiPrefs: household.aiPrefs, items, history };
   });
-  const { ai } = ctx;
-  if (ai.state === "disabled") return { error: "The AI settings changed. Try again." };
+  // Outside the transaction: this can mean starting a program.
+  const ai = await aiForHousehold(ctx.aiPrefs);
+  if (ai.state === "disabled") return { error: `${AI_SETUP_HINT} to generate recipes.` };
   if (ai.state !== "ready") return { error: ai.error };
-  if (opts.choice && opts.choice !== ai.key) {
-    return { error: "The AI provider changed since this page was opened. Reload the page and pick a model again." };
-  }
-  const model = opts.model || ai.recipeModel;
-  if (!ai.models.includes(model)) return { error: `That model is not on the list for ${ai.label}. Reload the page and pick another one.` };
+  const settled = targetFor(ai, "recipe", pick);
+  if ("error" in settled) return settled;
   if (ctx.items.length === 0) {
     return { error: "Nothing in inventory. Set on-hand counts on the inventory page first." };
   }
@@ -89,10 +77,10 @@ export async function generateRecipes(
     user,
     schema: recipeBatch(ctx.profile.kids > 0),
     maxTokens: 16000,
-    target: { mode: ai.mode, provider: ai.provider, model },
+    target: settled.target,
     // Four recipes are a long answer, and a local model writes slowly. Node's
     // fetch gives up at 5 minutes without a reply, so stay below that.
-    timeoutMs: 280_000,
+    timeoutMs: MAX_RUN_MS,
   });
   if (recipes.length === 0) return { error: "Recipe generation failed. Try again." };
 

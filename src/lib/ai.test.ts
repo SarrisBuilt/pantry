@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { generateStructuredJson, getAiStatus, isAiConfigured, toProviderJsonSchema, type AiProvider as AnyProvider } from "./ai.ts";
+import { generateStructuredJson, getAiStatus, toProviderJsonSchema, type AiProvider as AnyProvider } from "./ai.ts";
 import type { CliProvider } from "./cli-providers.ts";
 import { FAKE_TENANT, stubModules } from "./test-stubs.mjs";
 
@@ -20,7 +20,8 @@ const SETTINGS = [
   "AI_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "AI_BASE_URL", "AI_API_KEY", "AI_OUTPUT_MODE",
   "AI_MODEL", "AI_RECIPE_MODEL", "AI_MATCHER_MODEL", "RECIPE_MODEL", "MATCHER_MODEL",
   "AI_MODELS", "AI_MODE", "AI_SUB_PROVIDER", "AI_SUB_MODEL", "AI_SUB_RECIPE_MODEL", "AI_SUB_MATCHER_MODEL", "AI_SUB_MODELS",
-  "AGY_BIN", "CLAUDE_BIN", "CODEX_BIN", "AGY_QUOTA_RESERVE", "AGY_REQUIRE_TIER",
+  "AGY_BIN", "CLAUDE_BIN", "CODEX_BIN", "AGY_QUOTA_RESERVE", "AGY_REQUIRE_TIER", "AI_SUB_PROVIDERS", "AI_API_PROVIDERS", "AI_EFFORT",
+  ...["AGY", "CLAUDE", "CODEX", "ANTHROPIC", "OPENAI", "GEMINI", "COMPATIBLE"].flatMap((p) => [`${p}_MODELS`, `${p}_EFFORT`, `${p}_CUSTOM_EFFORTS`]), "AI_CUSTOM_EFFORTS",
 ];
 const saved = { ...process.env };
 const realFetch = globalThis.fetch;
@@ -82,7 +83,6 @@ const invalidError = (env: Record<string, string>) => {
   setEnv(env);
   const s = getAiStatus();
   assert.equal(s.state, "invalid", JSON.stringify(env));
-  assert.equal(isAiConfigured(), false);
   return (s as { error: string }).error;
 };
 const models = (env: Record<string, string>) => {
@@ -95,11 +95,25 @@ const models = (env: Record<string, string>) => {
 // ---------------------------------------------------------------------------
 // Settings
 
+/** What each model is known to take, written out so that a change to one shows. */
+const EFFORTS: Record<string, Record<string, string[]>> = {
+  anthropic: {
+    "claude-sonnet-4-6": ["default", "low", "medium", "high", "max"], "claude-haiku-4-5": [],
+    "claude-sonnet-5-5": ["default", "low", "medium", "high", "xhigh", "max"], "claude-opus-5-5": ["default", "low", "medium", "high", "xhigh", "max"],
+    "claude-sonnet-5-6": ["default", "low", "medium", "high", "xhigh", "max"], "claude-opus-5-6": ["default", "low", "medium", "high", "xhigh", "max"],
+  },
+  openai: {
+    "gpt-6-luna": ["default", "low", "medium", "high", "xhigh"], "gpt-6.1-terra": ["default", "low", "medium", "high", "xhigh"], "gpt-6.2-sol": ["default", "low", "medium", "high", "xhigh"],
+  },
+  gemini: { "gemini-3.5-flash-lite": ["default", "minimal", "low", "medium", "high"], "gemini-3.8-flash": ["default", "low", "medium", "high"] },
+  claude: { sonnet: ["default", "low", "medium", "high", "xhigh", "max"], opus: ["default", "low", "medium", "high", "xhigh", "max"], haiku: [] },
+  codex: { "gpt-6-astra": ["default", "low", "medium", "high", "xhigh", "max", "ultra"], "gpt-5.6-luna": ["default", "low", "medium", "high", "xhigh", "max"] },
+};
+
 test("nothing set is disabled, not an error", async () => {
   assert.deepEqual(getAiStatus(), { state: "disabled" });
   setEnv({ ANTHROPIC_API_KEY: "  ", AI_PROVIDER: " ", AI_BASE_URL: "" });
   assert.deepEqual(getAiStatus(), { state: "disabled" });
-  assert.equal(isAiConfigured(), false);
   const { impl, sent } = fakeFetch();
   assert.match(await failure(ask(impl)), /No AI provider is configured/);
   assert.equal(sent.length, 0);
@@ -108,11 +122,13 @@ test("nothing set is disabled, not an error", async () => {
 test("each provider is detected from its own setting, with its defaults", () => {
   setEnv(ENV.anthropic);
   const choice = {
-    key: "api:anthropic", mode: "api", provider: "anthropic", label: "Anthropic", recipeModel: "claude-sonnet-4-6", matcherModel: "claude-haiku-4-5",
-    models: ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5"],
+    key: "api:anthropic", mode: "api", provider: "anthropic", label: "Anthropic",
+    recipeModel: "claude-sonnet-4-6", recipeEffort: "default", matcherModel: "claude-haiku-4-5", matcherEffort: "",
+    models: ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-5-6", "claude-opus-5-6"].map((id) => ({
+      id, label: id, efforts: EFFORTS.anthropic[id], defaultEffort: id === "claude-haiku-4-5" ? "" : "default", source: "built-in",
+    })),
   };
   assert.deepEqual(getAiStatus(), { state: "ready", ...choice, choices: [choice] });
-  assert.equal(isAiConfigured(), true);
   assert.deepEqual(models(ENV.openai), ["openai", "gpt-6-luna", "gpt-6-luna"]);
   assert.deepEqual(models(ENV.gemini), ["gemini", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]);
   assert.deepEqual(models(LOCAL), ["openai-compatible", "llama3.1", "llama3.1"]);
@@ -286,17 +302,17 @@ test("a program name that a shell could read as more than a name is refused", ()
 });
 
 test("the models on offer: picked ones first, then the known ones, then AI_MODELS", () => {
-  const all = (env: Record<string, string>) => chosen(env).models;
+  const all = (env: Record<string, string>) => chosen(env).models.map((m) => m.id);
   assert.deepEqual(all({ ...ENV.openai, AI_MODEL: "mine", AI_MODELS: " extra, gpt-6-luna,, extra ,two" }), ["mine", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "extra", "two"]);
   assert.deepEqual(all({ ...ENV.gemini }), ["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
   assert.deepEqual(all({ ...LOCAL, AI_MATCHER_MODEL: "small", AI_MODELS: "big" }), ["llama3.1", "small", "big"]);
-  assert.deepEqual(all({ AI_PROVIDER: "agy" }), ["Gemini Helium (High)", "Gemini Helium (Medium)", "Gemini Neon (Medium)", "Gemini Neon (High)", "Gemini Carbon (Medium)"]);
+  assert.deepEqual(all({ AI_PROVIDER: "agy" }), ["Gemini Helium (High)"]); // the rest is up to agy itself
   assert.deepEqual(all({ AI_PROVIDER: "claude" }), ["sonnet", "opus", "haiku"]);
   assert.deepEqual(all({ AI_PROVIDER: "codex" }), ["gpt-6-astra", "gpt-5.6-luna"]);
 
   const many = (n: number) => Array.from({ length: n }, (_, i) => `m${i}`).join();
-  assert.equal(all({ ...ENV.openai, AI_MODELS: many(17) }).length, 20);
-  assert.match(invalidError({ ...ENV.openai, AI_MODELS: many(18) }), /AI_MODELS in \.env makes the list too long.*20 models/);
+  assert.equal(all({ ...ENV.openai, AI_MODELS: many(47) }).length, 50);
+  assert.match(invalidError({ ...ENV.openai, AI_MODELS: many(48) }), /AI_MODELS or OPENAI_MODELS in \.env makes the list too long.*50 models/);
   for (const name of ["AI_MODEL", "AI_RECIPE_MODEL", "AI_MATCHER_MODEL", "AI_MODELS"]) {
     for (const bad of ["x".repeat(121), "a\u0007b"]) {
       const error = invalidError({ ...ENV.openai, [name]: bad });
@@ -330,22 +346,156 @@ test("a target is used exactly as given, or refused", async (t) => {
   setEnv({ ...ENV.openai, AI_SUB_PROVIDER: "claude", CLAUDE_BIN: "/nowhere/claude" });
   const { impl, sent } = fakeFetch(chat('{"ok":true}'));
   const wrong = [
-    { mode: "api", provider: "openai", model: "sonnet" }, // a model of the other one
-    { mode: "api", provider: "openai", model: "not-listed" },
-    { mode: "api", provider: "gemini", model: "gpt-6-luna" },
-    { mode: "subscription", provider: "openai", model: "gpt-6-luna" },
-    { mode: "subscription", provider: "codex", model: "sonnet" },
+    { mode: "api", provider: "openai", model: "sonnet", effort: "default" }, // a model of the other one
+    { mode: "api", provider: "openai", model: "not-listed", effort: "default" },
+    { mode: "api", provider: "gemini", model: "gpt-6-luna", effort: "default" },
+    { mode: "subscription", provider: "openai", model: "gpt-6-luna", effort: "default" },
+    { mode: "subscription", provider: "codex", model: "sonnet", effort: "low" },
+    // An effort the model does not have, or none where one is needed.
+    { mode: "api", provider: "openai", model: "gpt-6-luna", effort: "max" },
+    { mode: "api", provider: "openai", model: "gpt-6-luna", effort: "" },
+    { mode: "api", provider: "openai", model: "gpt-6-luna" },
+    { mode: "subscription", provider: "claude", model: "opus", effort: "ultra" },
+    { mode: "subscription", provider: "claude", model: "opus", effort: "" },
+    { mode: "subscription", provider: "claude", model: "haiku", effort: "low" },
   ];
   for (const target of wrong) assert.match(await failure(ask(impl, { target })), /not set up here/, JSON.stringify(target));
   // The subscription fails, and the API key next to it is not touched.
-  assert.match(await failure(ask(impl, { target: { mode: "subscription", provider: "claude", model: "opus" } })), /Claude CLI could not be started/);
+  const opus = { mode: "subscription", provider: "claude", model: "opus", effort: "high" };
+  assert.match(await failure(ask(impl, { target: opus })), /Claude CLI could not be started/);
   assert.match(await failure(ask(impl)), /Claude CLI could not be started/);
   assert.equal(sent.length, 0);
-  assert.deepEqual(await ask(impl, { target: { mode: "api", provider: "openai", model: "gpt-6.2-sol" } }), { ok: true });
+  assert.deepEqual(await ask(impl, { target: { mode: "api", provider: "openai", model: "gpt-6.2-sol", effort: "default" } }), { ok: true });
   assert.equal(sent[0].body.model, "gpt-6.2-sol");
-  setEnv(ENV.openai);
-  assert.match(await failure(ask(impl, { target: { mode: "subscription", provider: "claude", model: "opus" } })), /not set up here/);
+  // One that only a household turned on, which .env does not name.
+  for (const env of [ENV.openai, {}] as Record<string, string>[]) {
+    setEnv({ ...env, CLAUDE_BIN: "/nowhere/claude" });
+    assert.match(await failure(ask(impl, { target: opus })), /Claude CLI could not be started/);
+  }
+  assert.match(await failure(ask(impl, { target: { mode: "api", provider: "openai", model: "gpt-6-luna", effort: "default" } })), /No AI provider is configured/);
   assert.equal(sent.length, 1);
+});
+
+test("several API providers and several CLIs at once", () => {
+  const env = { ...ALL_KEYS, AI_API_PROVIDERS: "anthropic, openai,gemini", AI_SUB_PROVIDERS: "codex,claude-cli,agy" };
+  const all = chosen(env);
+  assert.deepEqual([all.key, all.keys], ["subscription:codex", ["subscription:codex", "subscription:claude", "subscription:agy", "api:anthropic", "api:openai", "api:gemini"]]);
+  assert.equal(chosen({ ...env, AI_MODE: "api" }).key, "api:anthropic");
+  assert.deepEqual(chosen({ ...ALL_KEYS, ...LOCAL, AI_API_PROVIDERS: "local,openai" }).keys, ["api:openai-compatible", "api:openai"]);
+  // The one named on its own is the default, and is not listed twice.
+  const named = chosen({ ...env, AI_PROVIDER: "gemini", AI_SUB_PROVIDER: "agy", AI_MODE: "api" });
+  assert.deepEqual([named.key, named.keys.length, named.keys[0]], ["api:gemini", 6, "subscription:agy"]);
+  // A CLI in AI_PROVIDER leaves keys alone unless a list asks for them.
+  assert.deepEqual(chosen({ ...ALL_KEYS, AI_PROVIDER: "claude", AI_SUB_PROVIDERS: "claude,codex" }).keys, ["subscription:claude", "subscription:codex"]);
+  assert.deepEqual(chosen({ ...ALL_KEYS, AI_PROVIDER: "claude", AI_API_PROVIDERS: "openai" }).keys, ["subscription:claude", "api:openai"]);
+  assert.doesNotMatch(JSON.stringify(all), /-key-/);
+
+  assert.match(invalidError({ ...ENV.openai, AI_API_PROVIDERS: "openai,anthropic" }), /ANTHROPIC_API_KEY is empty/);
+  assert.match(invalidError({ ...ALL_KEYS, AI_API_PROVIDERS: "openai,claude" }), /AI_API_PROVIDERS in \.env is not a known provider/);
+  assert.match(invalidError({ AI_SUB_PROVIDERS: "claude,openai" }), /AI_SUB_PROVIDERS in \.env is not a known provider\. Use one of: agy, claude, codex/);
+});
+
+test("each provider's own model settings, and the shared ones only for the default of its kind", () => {
+  const byKey = (env: Record<string, string>) => Object.fromEntries(chosen(env).choices.map((c) => [c.key, [c.recipeModel, ...c.models.map((m) => m.id)]]));
+  const out = byKey({
+    ...ALL_KEYS, ...LOCAL, AI_API_PROVIDERS: "openai,anthropic,openai-compatible", AI_SUB_PROVIDERS: "claude,codex",
+    AI_MODEL: "for-openai", AI_SUB_MODEL: "opus", OPENAI_MODELS: "o-1", ANTHROPIC_MODELS: "a-1,a-2", COMPATIBLE_MODELS: "llama,qwen", CODEX_MODELS: "gpt-x", CLAUDE_MODELS: "fable",
+  });
+  assert.deepEqual(out["api:openai"], ["for-openai", "for-openai", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "o-1"]);
+  assert.deepEqual([out["api:anthropic"][0], out["api:anthropic"].slice(-2)], ["claude-sonnet-4-6", ["a-1", "a-2"]]);
+  assert.deepEqual(out["api:openai-compatible"], ["llama", "llama", "qwen"]); // no default of its own: the first one listed
+  assert.deepEqual(out["subscription:claude"], ["opus", "opus", "sonnet", "haiku", "fable"]);
+  assert.deepEqual(out["subscription:codex"], ["gpt-6-astra", "gpt-6-astra", "gpt-5.6-luna", "gpt-x"]);
+  assert.match(invalidError({ AI_SUB_PROVIDERS: "claude,codex", CODEX_MODELS: "--yolo" }), /^CODEX_MODELS in \.env must be model names/);
+  assert.match(invalidError({ AI_SUB_PROVIDERS: "agy", AGY_MODELS: "gemini-orchestrator" }), /AGY_MODELS in \.env cannot name an Orchestrator/);
+});
+
+test("the efforts each model has", () => {
+  const efforts = (env: Record<string, string>) => Object.fromEntries(chosen(env).models.map((m) => [m.id, m.efforts]));
+  for (const provider of ["anthropic", "openai", "gemini"] as const) assert.deepEqual(efforts(ENV[provider]), EFFORTS[provider]);
+  for (const AI_PROVIDER of ["claude", "codex"]) assert.deepEqual(efforts({ AI_PROVIDER }), EFFORTS[AI_PROVIDER]);
+  assert.deepEqual(efforts({ AI_PROVIDER: "agy", AI_MODELS: "gemini-x", AI_CUSTOM_EFFORTS: "low" }), { "Gemini Helium (High)": [], "gemini-x": [] });
+});
+
+test("nothing is guessed about a model Pantry does not know, and .env can say what it takes", () => {
+  const all = { ...ALL_KEYS, ...LOCAL, AI_API_PROVIDERS: "anthropic,openai,gemini,openai-compatible", AI_SUB_PROVIDERS: "claude,codex" };
+  const NAMES = "claude-haiku-9,claude-opus-9,gpt-9,constructor";
+  const custom = (env: Record<string, string>) => {
+    const { choices } = chosen({ ...all, ...Object.fromEntries(["ANTHROPIC", "OPENAI", "GEMINI", "COMPATIBLE", "CLAUDE", "CODEX"].map((p) => [`${p}_MODELS`, NAMES])), ...env });
+    return Object.fromEntries(choices.map((c) => {
+      const own = c.models.filter((m) => NAMES.split(",").includes(m.id));
+      assert.equal(own.length, 4);
+      for (const m of own) assert.deepEqual([m.efforts, m.source], [own[0].efforts, "env"]);
+      return [c.provider, own[0].efforts];
+    }));
+  };
+  const none = ["default"];
+  assert.deepEqual(custom({}), { claude: none, codex: none, anthropic: none, openai: none, gemini: none, "openai-compatible": none });
+  // Asking for an effort does not make them have it.
+  assert.deepEqual(custom({ AI_EFFORT: "high" }).anthropic, none);
+  const said = custom({ AI_CUSTOM_EFFORTS: "Low, high,low", COMPATIBLE_CUSTOM_EFFORTS: "minimal" });
+  assert.deepEqual([said.codex, said["openai-compatible"]], [["default", "low", "high"], ["default", "minimal"]]);
+  // It is about those only.
+  assert.deepEqual(chosen({ ...ENV.anthropic, AI_CUSTOM_EFFORTS: "ultra" }).models[0].efforts, EFFORTS.anthropic["claude-sonnet-4-6"]);
+  const error = invalidError({ ...LOCAL, AI_CUSTOM_EFFORTS: "low,sk-pasted" });
+  assert.match(error, /^AI_CUSTOM_EFFORTS in \.env must be a list of efforts/);
+  assert.ok(!error.includes("sk-pasted"));
+});
+
+test("AI_EFFORT counts wherever it is known, and a provider's own comes first", () => {
+  const starts = (env: Record<string, string>) => chosen({ ...ENV.gemini, AI_SUB_PROVIDERS: "claude,codex,agy", ...env }).choices.map((c) => [c.recipeEffort, c.matcherEffort]);
+  assert.deepEqual(starts({}), [["high", "high"], ["medium", "medium"], ["", ""], ["default", "default"]]);
+  assert.deepEqual(starts({ AI_EFFORT: " Max " }), [["max", "max"], ["max", "max"], ["", ""], ["default", "default"]]);
+  assert.deepEqual(starts({ AI_EFFORT: "default" }), [["default", "default"], ["default", "default"], ["", ""], ["default", "default"]]);
+  // One that only some models have leaves the others on their usual one.
+  setEnv({ ...ENV.anthropic, AI_EFFORT: "xhigh" });
+  assert.deepEqual((getAiStatus() as any).models.map((m: any) => m.defaultEffort), ["default", "", "xhigh", "xhigh", "xhigh", "xhigh"]);
+  assert.deepEqual(starts({ AI_EFFORT: "low", CODEX_EFFORT: "ultra", GEMINI_EFFORT: "minimal", CLAUDE_EFFORT: "default" }), [["default", "default"], ["ultra", "ultra"], ["", ""], ["minimal", "minimal"]]);
+  for (const [env, words] of [
+    [{ AI_EFFORT: "sk-pasted" }, /^AI_EFFORT in \.env is not an effort/], [{ CLAUDE_EFFORT: "ultra" }, /^CLAUDE_EFFORT in \.env/], [{ GEMINI_EFFORT: "max" }, /^GEMINI_EFFORT/],
+    [{ AGY_EFFORT: "high" }, /^AGY_EFFORT.*part of the model name/],
+  ] as const) {
+    const error = invalidError({ ...ENV.gemini, AI_SUB_PROVIDERS: "claude,codex,agy", ...env });
+    assert.match(error, words);
+    assert.ok(!error.includes("sk-pasted"));
+  }
+});
+
+test("each API gets the effort in its own words, and nothing at all for default or a model without one", async () => {
+  const target = (provider: AiProvider, model: string, effort: string) => ({ mode: "api", provider, model, effort });
+  const said: Record<AiProvider, (body: any) => unknown> = {
+    anthropic: (b) => b.output_config.effort, openai: (b) => b.reasoning_effort,
+    gemini: (b) => b.generationConfig.thinkingConfig, "openai-compatible": (b) => b.reasoning_effort,
+  };
+  const cases: [AiProvider, string, string[], (e: string) => unknown][] = [
+    ...["anthropic", "openai", "gemini"].flatMap((p) => Object.entries(EFFORTS[p]).filter(([, efforts]) => efforts.length).map(
+      ([model, efforts]): [AiProvider, string, string[], (e: string) => unknown] => [p as AiProvider, model, efforts.slice(1), (e) => (p === "gemini" ? { thinkingLevel: e } : e)],
+    )),
+    ["openai-compatible", "llama3.1", ["low", "high"], (e) => e],
+  ];
+  const send = async (provider: AiProvider, model: string, effort: string) => {
+    setEnv({ ...ENV[provider], AI_CUSTOM_EFFORTS: "low,high" });
+    const { impl, sent } = fakeFetch(REPLY[provider]('{"ok":true}'));
+    await ask(impl, { target: target(provider, model, effort) });
+    return sent[0].body;
+  };
+  for (const [provider, model, efforts, words] of cases) {
+    for (const effort of efforts) {
+      const body = await send(provider, model, effort);
+      assert.deepEqual(said[provider](body), words(effort), `${provider} ${effort}`);
+      assert.ok(JSON.stringify(body).includes("16123"), "room to think on top of the answer");
+    }
+    assert.doesNotMatch(JSON.stringify(await send(provider, model, "default")), /effort|thinking|16123/, provider);
+  }
+  // The same without a target, straight from .env.
+  for (const provider of PROVIDERS) {
+    setEnv({ ...ENV[provider], AI_EFFORT: "default" });
+    const { impl, sent } = fakeFetch(REPLY[provider]('{"ok":true}'));
+    await ask(impl);
+    assert.doesNotMatch(JSON.stringify(sent[0].body), /effort|thinking/, provider);
+  }
+  const haiku = await send("anthropic", "claude-haiku-4-5", "");
+  assert.deepEqual(Object.keys(haiku.output_config), ["format"]);
 });
 
 // ---------------------------------------------------------------------------
@@ -725,6 +875,25 @@ test("an error that repeats the key is scrubbed", async () => {
   }
 });
 
+test("an address, a path or a token in a provider's message is not shown, and a link still is", async () => {
+  setEnv(LOCAL);
+  const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjF9.c2lnbmF0dXJl";
+  const shown = (message: string) => failure(ask(fakeFetch({ status: 400, body: { error: { message } } }).impl));
+  for (const secret of [
+    "/home/example-user/.auth", "=/home/example-user/.auth", "file:/home/example-user/.auth", "file:///home/example-user/.auth", "~/.codex/example-user.json", "C:\\Users\\Example User\\auth.json",
+    "\\\\server\\example-user\\auth.json", "user@example.com", `access_token=${jwt}`, `"${jwt}"`, `token_${jwt}`,
+  ]) {
+    const said = await shown(`Cannot use ${secret}, sorry`);
+    assert.doesNotMatch(said, /example|eyJ|c2lnbmF0/i, secret);
+    assert.match(said, /Cannot use .*\[hidden\].* sorry$/, secret);
+  }
+  assert.match(await shown("See https://platform.example.com/docs/errors and models/llama or n/a"), /See https:\/\/platform\.example\.com\/docs\/errors and models\/llama or n\/a$/);
+  // However long it is, cleaning it takes no time to speak of.
+  const started = Date.now();
+  for (const text of ["eyJ", "/a", "a@", "\\\\", "C:\\a "]) await shown(text.repeat(200_000));
+  assert.ok(Date.now() - started < 3_000, `${Date.now() - started} ms`);
+});
+
 test("a body that is not an API error is never shown", async () => {
   setEnv(ENV.openai);
   const shown = await failure(ask(fakeFetch({ status: 502, body: `<html>Authorization: ${KEYS.openai}</html>` }).impl));
@@ -762,6 +931,7 @@ test("a redirect is not followed", async () => {
 // Call sites
 
 test("recipes say whether AI is off or misconfigured", async () => {
+  (globalThis as any).fakeTx = { household: { findUniqueOrThrow: async () => ({}) }, item: { findMany: async () => [] }, recipe: { findMany: async () => [] } };
   const error = async () => (await generateRecipes(1) as { error: string }).error;
   assert.match(await error(), /Configure an AI provider in \.env/);
   setEnv({ ...ENV.anthropic, ...ENV.gemini });
@@ -772,7 +942,7 @@ test("the store finder hint says whether AI is off or misconfigured", () => {
   const none = { exact: [], similar: [], suggested: [], none: [], failed: [], needsAi: ["Aldi"], cancelled: false };
   assert.match(
     summaryLine(none),
-    /not at Aldi\. Configure an AI provider in \.env \(an Anthropic, OpenAI or Gemini key, .* or the agy, claude or codex CLI\) to enable AI cross-store matching\.$/,
+    /not at Aldi\. Configure an AI provider in \.env \(an Anthropic, OpenAI or Gemini key, .*\), or turn on the agy, claude or codex CLI in Stores & settings, to enable AI cross-store matching\.$/,
   );
   setEnv({ ...ENV.anthropic, ...ENV.gemini });
   assert.match(summaryLine(none), /not at Aldi\. Multiple AI providers/);

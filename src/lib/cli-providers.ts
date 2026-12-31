@@ -5,7 +5,7 @@
 // cannot be read counts as a no, and a tool that starts anyway ends the run.
 import { fileURLToPath } from "node:url";
 import { resolveDataDir } from "./browser-lock.mjs";
-import { CliError, runCli, withJobDir, type CliEnd, type CliErrorCode, type CliIo, type CliRun } from "./cli-exec.ts";
+import { CliError, nameOf, reasonOf, runCli, withJobDir, type CliEnd, type CliErrorCode, type CliIo, type CliRun } from "./cli-exec.ts";
 
 // Loaded this way for the reason given in cli-exec.ts.
 const { execFileSync } = process.getBuiltinModule("node:child_process");
@@ -22,7 +22,8 @@ export type CliSettings = {
   quotaReserve: number;
   requireTier: string;
 };
-type Question = { cli: CliSettings; model: string; system: string; user: string; schema: Record<string, unknown>; timeoutMs: number };
+/** `effort`: blank leaves it to the program. */
+type Question = { cli: CliSettings; model: string; effort: string; system: string; user: string; schema: Record<string, unknown>; timeoutMs: number };
 
 /** agy models that hand the work to several agents, which means tools. */
 export const ORCHESTRATOR = /orchestrator/i;
@@ -31,6 +32,8 @@ export const ORCHESTRATOR = /orchestrator/i;
 // runs from the source folder. If it were ever wrong, installGate refuses.
 const GATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "agy-gate.mjs");
 const CHECK_TIMEOUT_MS = 15_000;
+/** The longest any caller gives a run. */
+export const MAX_RUN_MS = 280_000;
 /** The share of the agy quota that one running job is taken to use. */
 const HELD_PER_JOB = 0.01;
 
@@ -41,7 +44,7 @@ const NO_TOOLS = "Use no tools, commands, scripts or file reads. Everything you 
 
 const binSetting = (cli: CliSettings) => `${cli.provider.toUpperCase()}_BIN`;
 
-/** What the user is told. The program's own words stay in the server log. */
+/** What the user is told. The program's own words are only sorted into one of these, and neither shown nor logged. */
 const MESSAGES: Record<CliErrorCode, (cli: CliSettings, model: string) => string> = {
   auth: (c) => `${c.label} is not signed in to a subscription on this server, so nothing was sent. Sign in there without an API key, then try again.`,
   renew: (c) => `${c.label} is about to renew its sign-in, so nothing was sent. Run ${c.provider} once on this server, or sign in again, then try again.`,
@@ -54,7 +57,7 @@ const MESSAGES: Record<CliErrorCode, (cli: CliSettings, model: string) => string
   not_found: (c) => `${c.label} could not be started. Install it on the machine that runs Pantry (local Node, not Docker), or set ${binSetting(c)} in .env.`,
   timeout: (c) => `${c.label} did not answer in time and was stopped. Try again.`,
   too_large: (c) => `${c.label} sent an answer that was too large.`,
-  crashed: (c) => `${c.label} stopped unexpectedly. The server log says why.`,
+  crashed: (c) => `${c.label} stopped unexpectedly. The server log has its exit code. Run ${c.provider} by hand on this server to see more.`,
 };
 export const cliMessage = (code: CliErrorCode, cli: CliSettings, model: string) => MESSAGES[code](cli, model);
 
@@ -65,7 +68,7 @@ function classify(text: string): CliErrorCode {
   if (/model\b.{0,120}(?:not (?:exist|found|supported|available)|no access)/i.test(text)) return "model";
   return "crashed";
 }
-const ended = ({ code, stderr }: CliEnd, said = "") => new CliError(classify(`${said}\n${stderr}`), `exit ${code}: ${stderr} ${said}`);
+const ended = ({ code, stderr }: CliEnd, said = "") => new CliError(classify(`${said}\n${stderr}`), `exit ${code}`);
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- what the programs print is read field by field, and anything may be missing */
 /** One line of output as an object. Anything else a program prints is not for us. */
@@ -120,10 +123,11 @@ const ISOLATION: Record<CliProvider, { help: string[]; flags: string[] }> = {
 /** Programs that listed all of them, so that each is asked once. A refusal is not kept: an update can fix it. */
 const isolated = new Set<string>();
 export const forgetIsolationChecks = () => isolated.clear();
+const programOf = (cli: CliSettings) => `${cli.provider} ${cli.bin}`;
 
 /** Reads the program's own help, which costs nothing, for the flags Pantry relies on. */
 async function checkIsolation(cli: CliSettings, run: Run) {
-  const known = `${cli.provider} ${cli.bin}`;
+  const known = programOf(cli);
   if (isolated.has(known)) return;
   const { help, flags } = ISOLATION[cli.provider];
   const { out, stderr, code } = await report(run, help);
@@ -161,7 +165,7 @@ function installGate(jobDir: string) {
       const input = '{"toolCall":{"name":"run_command"}}';
       decision = JSON.parse(execFileSync(process.execPath, [GATE], { input, encoding: "utf8", timeout: 10_000, env: {} as NodeJS.ProcessEnv })).decision;
     } catch (err) {
-      throw new CliError("gate", `the tool gate does not run: ${err}`);
+      throw new CliError("gate", `the tool gate does not run: ${reasonOf(err)}`);
     }
     if (decision !== "deny") throw new CliError("gate", "the tool gate does not refuse");
     gateWorks = true;
@@ -176,7 +180,7 @@ function installGate(jobDir: string) {
 /** The smallest share left in any window of the subscription. Anything unreadable counts as unknown, never as enough. */
 async function agyQuotaLeft(run: Run): Promise<number> {
   const said = await report(run, ["usage", "--json"]).catch((err) => {
-    throw err instanceof CliError && err.code === "not_found" ? err : new CliError("quota_unknown", String(err?.detail || err));
+    throw err instanceof CliError && err.code === "not_found" ? err : new CliError("quota_unknown", err instanceof CliError ? `${err.code} ${err.detail}` : reasonOf(err));
   });
   if (said.code !== 0) {
     const err = ended(said, said.out);
@@ -190,7 +194,7 @@ async function agyQuotaLeft(run: Run): Promise<number> {
     // Refused just below.
   }
   const readable = left.length > 0 && left.every((n) => typeof n === "number" && n >= 0 && n <= 1);
-  if (!readable) throw new CliError("quota_unknown", said.out);
+  if (!readable) throw new CliError("quota_unknown", "no readable quota");
   return Math.min(...(left as number[]));
 }
 
@@ -225,7 +229,7 @@ function checkAgySettings() {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     // Not the message of a parse error: it quotes the file.
-    throw new CliError("auth", `settings.json of agy cannot be used: ${(err as NodeJS.ErrnoException).code ?? (err as Error).name}`);
+    throw new CliError("auth", `settings.json of agy cannot be used: ${reasonOf(err)}`);
   }
   if (settings === null || typeof settings !== "object" || Array.isArray(settings)) throw new CliError("auth", "settings.json of agy is not an object");
   if (settings.modelProvider ?? "") throw new CliError("auth", "modelProvider is set in settings.json of agy, which means API billing");
@@ -235,7 +239,24 @@ function checkAgySettings() {
 const AGY_PLANS =
   /^(?:(?:ws-)?gemini-teams?-(?:standard|premium)-tier|(?:google-ai-|g1-)?(?:free|pro|ultra|individual|enterprise)(?:-tier)?|teams?-(?:standard|premium))$/i;
 
-async function talkToAgy(io: CliIo, { jobDir }: Job, { cli, model: asked, system, user, schema }: Question): Promise<string> {
+/** A model the program itself says it offers. */
+export type LiveModel = { id: string; label: string };
+
+/**
+ * The models Pantry may use, out of agy's own list. It also lists other makers'
+ * models: those are billed by use, outside the subscription and outside the
+ * quota. Orchestrator models start agents of their own. Either name can give
+ * one away.
+ */
+function usableModels(available: unknown): LiveModel[] {
+  const fits = (s: unknown): s is string => typeof s === "string" && s.length > 0 && s.length <= 120 && !/\p{Cc}/u.test(s) && !ORCHESTRATOR.test(s);
+  return (Array.isArray(available) ? available : []).flatMap((m: any) =>
+    fits(m?.modelId) && /^gemini-/i.test(m.modelId) && fits(m.name ?? m.modelId) ? [{ id: m.modelId, label: m.name ?? m.modelId }] : [],
+  );
+}
+
+/** Opens a session on the subscription. No question is asked yet: this alone uses nothing of the plan. */
+async function openAgy(io: CliIo, jobDir: string, cli: CliSettings) {
   const waiting = new Map<unknown, { resolve: (result: any) => void; reject: (err: Error) => void }>();
   const messages: { id: unknown; text: string }[] = [];
   let nextId = 0;
@@ -262,7 +283,7 @@ async function talkToAgy(io: CliIo, { jobDir }: Job, { cli, model: asked, system
         if (last && last.id === u.messageId) last.text += u.content.text;
         else messages.push({ id: u.messageId, text: String(u.content.text) });
       } else if (["tool_call", "tool_call_update"].includes(u?.sessionUpdate) && ["in_progress", "completed"].includes(u.status)) {
-        throw new CliError("policy", `${u.status}: ${u.name ?? u.title}`);
+        throw new CliError("policy", `${u.status}: ${nameOf(u.name)}`);
       }
     } else if (m.method && m.id !== undefined) {
       send({ id: m.id, error: { code: -32601, message: "Not supported" } });
@@ -270,7 +291,7 @@ async function talkToAgy(io: CliIo, { jobDir }: Job, { cli, model: asked, system
       const { resolve, reject } = waiting.get(m.id)!;
       waiting.delete(m.id);
       const said = m.error && `${m.error.message} ${JSON.stringify(m.error.data ?? "")}`;
-      if (m.error) reject(new CliError(classify(said), said));
+      if (m.error) reject(new CliError(classify(said), `error ${Number(m.error.code)}`));
       else resolve(m.result);
     }
   });
@@ -287,37 +308,41 @@ async function talkToAgy(io: CliIo, { jobDir }: Job, { cli, model: asked, system
   const plan = session._meta?.antigravity?.tier?.id;
   const tier = typeof plan === "string" ? plan.trim() : "";
   if (!AGY_PLANS.test(tier) || !tier.toLowerCase().includes(cli.requireTier.toLowerCase())) {
-    throw new CliError("tier", `signed in to "${tier}"`);
+    throw new CliError("tier", `signed in to "${nameOf(tier)}"`);
   }
 
-  const available: any[] = Array.isArray(session.models?.availableModels) ? session.models.availableModels : [];
-  const model = available.find((m) => m?.name === asked || m?.modelId === asked);
-  // agy also lists other makers' models. Those are billed by use, outside the
-  // subscription and outside the quota read above. Orchestrator models start
-  // agents of their own. Either name can give one away.
-  if (!model || !/^gemini-/i.test(model.modelId) || ORCHESTRATOR.test(model.modelId) || ORCHESTRATOR.test(model.name)) {
-    throw new CliError("model", model?.modelId ?? "not in the list");
-  }
-  await call("session/set_model", { sessionId, modelId: model.modelId });
+  return { call, sessionId, messages, models: usableModels(session.models?.availableModels) };
+}
+
+async function talkToAgy(io: CliIo, jobDir: string, { cli, model: asked, system, user, schema }: Question): Promise<string> {
+  const { call, sessionId, messages, models } = await openAgy(io, jobDir, cli);
+  const model = models.find((m) => m.id === asked) ?? models.find((m) => m.label === asked);
+  if (!model) throw new CliError("model", "not in the list");
+  await call("session/set_model", { sessionId, modelId: model.id });
 
   const text =
     `${NO_TOOLS}\n\n${system}\n\n${user}\n\n` +
     `Answer with one JSON object and nothing else. It must match this JSON schema:\n${JSON.stringify(schema)}`;
   const done = await call("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
   const answer = messages.map((m) => m.text.trim()).filter(Boolean).at(-1) ?? "";
-  if (done?.stopReason !== "end_turn") throw new CliError(classify(answer), `stopped: ${done?.stopReason} ${answer}`);
+  if (done?.stopReason !== "end_turn") throw new CliError(classify(answer), `stopped: ${nameOf(done?.stopReason)}`);
   return answer;
+}
+
+/** Starts agy with the gate in place, for one conversation. */
+function startAgy<T>({ run, jobDir }: Job, talk: (io: CliIo) => Promise<T>): Promise<T> {
+  installGate(jobDir);
+  return run({
+    args: ["acp", "--include-default-customizations=false"],
+    session: (io) => Promise.race([talk(io), io.closed.then((end) => { throw ended(end); })]),
+  });
 }
 
 async function askAgy(q: Question, job: Job): Promise<string> {
   checkAgySettings();
   const release = await admitAgy(q.cli, job.run);
   try {
-    installGate(job.jobDir);
-    return await job.run({
-      args: ["acp", "--include-default-customizations=false"],
-      session: (io) => Promise.race([talkToAgy(io, job, q), io.closed.then((end) => { throw ended(end); })]),
-    });
+    return await startAgy(job, (io) => talkToAgy(io, job.jobDir, q));
   } finally {
     release(); // after run, and so after the last of its processes
   }
@@ -326,7 +351,7 @@ async function askAgy(q: Question, job: Job): Promise<string> {
 // ---------------------------------------------------------------------------
 // claude: one message in, a stream of events out
 
-async function askClaude({ model, system, user, schema }: Question, { run }: Job): Promise<string> {
+async function checkClaudeSignIn({ run }: Job) {
   const { out, ...end } = await report(run, ["auth", "status"]);
   let auth: any = {};
   try {
@@ -338,9 +363,12 @@ async function askClaude({ model, system, user, schema }: Question, { run }: Job
     end.code === 0 && auth.loggedIn === true && auth.authMethod === "claude.ai" &&
     typeof auth.subscriptionType === "string" && auth.subscriptionType.length > 0;
   // Not the whole reply: it names the account.
-  if (!subscribed) throw new CliError("auth", `exit ${end.code}, authMethod ${auth.authMethod}, subscriptionType ${auth.subscriptionType}`);
+  if (!subscribed) throw new CliError("auth", `exit ${end.code}, authMethod ${nameOf(auth.authMethod)}, subscriptionType ${nameOf(auth.subscriptionType)}`);
+}
 
-  return run({
+async function askClaude({ model, effort, system, user, schema }: Question, job: Job): Promise<string> {
+  await checkClaudeSignIn(job);
+  return job.run({
     args: [
       "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
       "--json-schema", JSON.stringify(schema),
@@ -350,6 +378,7 @@ async function askClaude({ model, system, user, schema }: Question, { run }: Job
       "--tools", "", "--setting-sources", "", "--safe-mode",
       "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk", "--permission-prompts", "none",
+      ...(effort ? ["--effort", effort] : []),
       "--model", model,
     ],
     async session(io) {
@@ -359,7 +388,7 @@ async function askClaude({ model, system, user, schema }: Question, { run }: Job
         const content: any[] = e.type === "assistant" && Array.isArray(e.message?.content) ? e.message.content : [];
         for (const block of content) {
           if (!/tool_use$/.test(block?.type)) continue;
-          if (block.name !== "StructuredOutput") throw new CliError("policy", `${block.type}: ${block.name}`);
+          if (block.name !== "StructuredOutput") throw new CliError("policy", `${nameOf(block.type)}: ${nameOf(block.name)}`);
           structured = block.input;
         }
         if (e.type === "result") result = e;
@@ -381,25 +410,34 @@ const CODEX_TOOLS_OFF = ["shell_tool", "unified_exec", "apps", "browser_use", "c
   (feature) => ["--disable", feature],
 );
 
-/** codex renews a sign-in in its last five minutes. The rest is for the longest run. */
+/** codex renews a sign-in in its last five minutes. The rest is for clocks that disagree. It comes on top of the time the run may take. */
 const RENEWAL_MARGIN_MS = 10 * 60_000;
 
-/** When the token stops working, or null when that cannot be read. */
-function expiresAt(token: unknown): number | null {
+/**
+ * When the token stops working, or null when that cannot be read. Strict: three
+ * parts, each exactly as base64url writes it, and an object in the first two.
+ */
+export function expiresAt(token: unknown): number | null {
+  const parts = typeof token === "string" ? token.split(".") : [];
+  const bytes = parts.map((part) => Buffer.from(part, "base64url"));
+  if (parts.length !== 3 || parts.some((part, i) => !part || bytes[i].toString("base64url") !== part)) return null;
   try {
-    const { exp } = JSON.parse(Buffer.from(String(token).split(".")[1], "base64url").toString("utf8"));
-    return Number.isFinite(exp) ? exp * 1_000 : null;
+    const [header, claims] = bytes.slice(0, 2).map((b) => JSON.parse(b.toString("utf8")));
+    const isObject = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
+    if (!isObject(header) || !isObject(claims) || typeof claims.exp !== "number") return null;
+    const end = claims.exp * 1_000;
+    return Number.isFinite(end) ? end : null;
   } catch {
     return null;
   }
 }
 
 /**
- * A home for one run with nothing in it but a checked copy of the sign-in. No
- * flag keeps the user's AGENTS.md and skills out, so they are not there to be
- * found, and nothing that happens to the original can change who is billed.
+ * A home for one run with nothing in it but a checked copy of the sign-in. The
+ * user's AGENTS.md and skills are not there to be found, and nothing that
+ * happens to the original can change who is billed.
  */
-function codexHome(jobDir: string): string {
+function codexHome(jobDir: string, timeoutMs: number): string {
   const refuse = (why: string): never => {
     throw new CliError("auth", `auth.json of codex: ${why}`);
   };
@@ -412,7 +450,7 @@ function codexHome(jobDir: string): string {
     auth = JSON.parse(bytes.toString("utf8"));
   } catch (err) {
     // Not the message of a parse error: it quotes the file.
-    throw err instanceof CliError ? err : new CliError("auth", `auth.json of codex cannot be used: ${(err as NodeJS.ErrnoException).code ?? (err as Error).name}`);
+    throw err instanceof CliError ? err : new CliError("auth", `auth.json of codex cannot be used: ${reasonOf(err)}`);
   }
   if (auth?.auth_mode !== "chatgpt") refuse("not a ChatGPT sign-in");
   if (typeof auth.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY) refuse("it holds an API key");
@@ -420,7 +458,8 @@ function codexHome(jobDir: string): string {
   // with the copy, and the user would be signed out, so it is left to them.
   const end = expiresAt(auth.tokens?.access_token);
   if (end === null) return refuse("it does not say when its token ends");
-  if (end < Date.now() + RENEWAL_MARGIN_MS) throw new CliError("renew", `the token ends at ${new Date(end).toISOString()}`);
+  const left = end - Date.now();
+  if (!(left > timeoutMs + RENEWAL_MARGIN_MS)) throw new CliError("renew", `the token ends in ${Math.round(left / 60_000)} minutes`);
 
   const own = path.join(jobDir, "codex-home");
   mkdirSync(own, { mode: 0o700 });
@@ -428,14 +467,20 @@ function codexHome(jobDir: string): string {
   return own;
 }
 
-async function askCodex({ model, system, user, schema }: Question, { run, jobDir }: Job): Promise<string> {
-  const extraEnv = { CODEX_HOME: codexHome(jobDir) };
+/** Resolves to the variables that make codex use the sign-in that was checked. */
+async function checkCodexSignIn({ run, jobDir }: Job, timeoutMs: number) {
+  const extraEnv = { CODEX_HOME: codexHome(jobDir, timeoutMs) };
   const auth = await report(run, ["login", "status"], extraEnv);
   // At the start of a line, so that "Not logged in using ChatGPT" is a no.
   if (auth.code !== 0 || !/^\s*Logged in using ChatGPT/im.test(`${auth.out}\n${auth.stderr}`)) {
-    throw new CliError("auth", `exit ${auth.code}: ${auth.out} ${auth.stderr}`);
+    throw new CliError("auth", `login status: exit ${auth.code}`);
   }
+  return extraEnv;
+}
 
+async function askCodex({ model, effort, system, user, schema, timeoutMs }: Question, job: Job): Promise<string> {
+  const { run, jobDir } = job;
+  const extraEnv = await checkCodexSignIn(job, timeoutMs);
   const schemaFile = path.join(jobDir, "schema.json");
   writeFileSync(schemaFile, JSON.stringify(schema), { mode: 0o600 });
   return run({
@@ -443,6 +488,9 @@ async function askCodex({ model, system, user, schema }: Question, { run, jobDir
     args: [
       "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", ...CODEX_TOOLS_OFF,
       "--sandbox", "read-only", "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
+      // An empty home keeps the user's own AGENTS.md out. This does the same for one in a folder above the job's.
+      "-c", "project_doc_max_bytes=0",
+      ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []),
       "-C", jobDir, "-m", model, "--json", "--output-schema", schemaFile, "-",
     ],
     async session(io) {
@@ -457,7 +505,7 @@ async function askCodex({ model, system, user, schema }: Question, { run, jobDir
         // An "error" item is only a notice, such as a slower connection being used.
         else if (item?.type === "error") said = String(item.message ?? said);
         // Everything else that is not text is a tool.
-        else if (item && !["agent_message", "reasoning"].includes(item.type)) throw new CliError("policy", `${type}: ${item.type}`);
+        else if (item && !["agent_message", "reasoning"].includes(item.type)) throw new CliError("policy", `${nameOf(type)}: ${nameOf(item.type)}`);
         else if (type === "item.completed" && item?.type === "agent_message") answer = String(item.text ?? "");
       });
       io.end(`${system}\n\n${NO_TOOLS}\n\n${user}`);
@@ -469,19 +517,70 @@ async function askCodex({ model, system, user, schema }: Question, { run, jobDir
   });
 }
 
-const ASK: Record<CliProvider, (q: Question, job: Job) => Promise<string>> = { agy: askAgy, claude: askClaude, codex: askCodex };
+// ---------------------------------------------------------------------------
 
-/** One question to the program in `cli`. Resolves to the text of its answer, and fails with a CliError. */
-export async function askCli(question: Question): Promise<string> {
-  const { cli, timeoutMs } = question;
+/** Runs `fn` in a job folder of its own, once the program has shown that it can run without tools. */
+async function withProgram<T>(cli: CliSettings, timeoutMs: number, fn: (job: Job) => Promise<T>): Promise<T> {
   const deadline = performance.now() + timeoutMs; // for the checks and the answer together
   try {
     return await withJobDir(resolveDataDir(), async (jobDir) => {
       const run = runner(cli, jobDir, deadline);
       await checkIsolation(cli, run);
-      return ASK[cli.provider](question, { run, jobDir });
+      return fn({ run, jobDir });
     });
   } catch (err) {
-    throw err instanceof CliError ? err : new CliError("crashed", String(err));
+    throw err instanceof CliError ? err : new CliError("crashed", reasonOf(err));
   }
+}
+
+const ASK: Record<CliProvider, (q: Question, job: Job) => Promise<string>> = { agy: askAgy, claude: askClaude, codex: askCodex };
+
+/** One question to the program in `cli`. Resolves to the text of its answer, and fails with a CliError. */
+export const askCli = (question: Question): Promise<string> =>
+  withProgram(question.cli, question.timeoutMs, (job) => ASK[question.cli.provider](question, job));
+
+// ---------------------------------------------------------------------------
+// Is it connected? The same checks as before a question, without the question.
+
+/** `models`: only from a program that lists its own. `detail` is for the server log. */
+export type CliProbe = { connected: true; models?: LiveModel[] } | { connected: false; code: CliErrorCode; detail: string };
+
+const PROBE_TIMEOUT_MS = 25_000;
+const PROBE_FRESH_MS = 15_000;
+
+const PROBE: Record<CliProvider, (cli: CliSettings, job: Job) => Promise<LiveModel[] | void>> = {
+  async agy(cli, job) {
+    checkAgySettings();
+    await agyQuotaLeft(job.run); // only that it can be read: an empty plan is still connected
+    const { models } = await startAgy(job, (io) => openAgy(io, job.jobDir, cli));
+    if (!models.length) throw new CliError("model", "it lists no model Pantry may use");
+    return models;
+  },
+  claude: (_cli, job) => checkClaudeSignIn(job),
+  // As before the longest run, so that what is shown as connected can also be used.
+  codex: async (_cli, job) => void (await checkCodexSignIn(job, MAX_RUN_MS)),
+};
+
+const known = globalThis as typeof globalThis & { __cliProbes?: Map<string, { doneAt: number; result: Promise<CliProbe> }> };
+const probes = (known.__cliProbes ??= new Map());
+
+/**
+ * Whether a program is installed, can run without tools and is signed in to a
+ * subscription. It is never asked a question. An answer is kept for a few
+ * seconds, and `refresh` does not settle for that one.
+ */
+export function probeCli(cli: CliSettings, refresh = false): Promise<CliProbe> {
+  const key = `${programOf(cli)} ${cli.requireTier}`;
+  const last = probes.get(key);
+  // One that is still running is new enough for anybody, and one at a time is enough.
+  if (last && Date.now() - last.doneAt < (refresh ? 0 : PROBE_FRESH_MS)) return last.result;
+  if (refresh) isolated.delete(programOf(cli));
+
+  const probe = { doneAt: Infinity, result: undefined as unknown as Promise<CliProbe> };
+  probe.result = withProgram(cli, PROBE_TIMEOUT_MS, (job) => PROBE[cli.provider](cli, job)).then(
+    (models): CliProbe => ({ connected: true, ...(models && { models }) }),
+    (err: CliError): CliProbe => ({ connected: false, code: err.code, detail: err.detail }),
+  ).finally(() => void (probe.doneAt = Date.now()));
+  probes.set(key, probe);
+  return probe.result;
 }

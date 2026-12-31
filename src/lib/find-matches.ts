@@ -1,8 +1,8 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { AI_SETUP_HINT, endSentence, generateStructuredJson, getAiStatus, isAiConfigured, type AiTarget } from "@/lib/ai";
-import { aiForHousehold } from "@/lib/ai-prefs";
+import { AI_SETUP_HINT, endSentence, generateStructuredJson, getAiStatus, type AiTarget } from "@/lib/ai";
+import { aiForHousehold, targetFor } from "@/lib/ai-prefs";
 import { botErrorMessage } from "@/lib/bot-errors";
 import { CATEGORY_ORDER } from "@/lib/categories";
 import { parseInstacartProductUrl } from "@/lib/instacart-url";
@@ -147,13 +147,16 @@ export async function findMatchesForItem(
   const ctx = await withHouseholdScope(householdId, async (tx) => {
     const item = await tx.item.findUniqueOrThrow({ where: { id: itemId }, include: { mappings: { include: { store: true } } } });
     const stores = await tx.store.findMany({ where: { enabled: true }, orderBy: { id: "asc" } });
-    // Settled once here, so that the whole run stays with one provider and model.
-    const household = isAiConfigured() ? await tx.household.findUniqueOrThrow({ where: { id: householdId } }) : null;
-    return { item, stores, ai: household && aiForHousehold(household.aiPrefs) };
+    const { aiPrefs } = await tx.household.findUniqueOrThrow({ where: { id: householdId } });
+    return { item, stores, aiPrefs };
   });
-  const { item, ai } = ctx;
-  const target: AiTarget | undefined = ai?.state === "ready" ? { mode: ai.mode, provider: ai.provider, model: ai.matcherModel } : undefined;
-  if (ai?.state === "unavailable") sum.aiOff = ai.error;
+  const { item } = ctx;
+  // Settled once here, so that the whole run stays with one provider, model and
+  // effort. Outside the transaction: this can mean starting a program.
+  const ai = await aiForHousehold(ctx.aiPrefs);
+  const settled = ai.state === "ready" ? targetFor(ai, "matcher") : undefined;
+  const target = settled && "target" in settled ? settled.target : undefined;
+  if (ai.state === "unavailable") sum.aiOff = ai.error;
   const linked = item.mappings.filter((m) => m.store.enabled && parseInstacartProductUrl(m.externalRef).ok);
   // The source: the favorite store's hand link when there is one, else any hand link.
   const hand = linked.filter((m) => !m.matchKind);

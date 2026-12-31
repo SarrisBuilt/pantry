@@ -229,7 +229,7 @@
     <div class="wrap">
       <p class="kicker">NO PANTRY FEE · BRING ANY AI (OR NONE)</p>
       <h2 class="title" id="pricing-title">$0 CORE. BRING ANY AI PROVIDER.</h2>
-      <p class="intro">Your grocery list, inventory, price scouting, exact-ID cross-store linking, smart cart planner, and parallel cart fills need <strong>no AI at all ($0)</strong>. AI is optional and powers only two features: <strong>dinner recipes</strong> and <strong>store-brand close-match search</strong>. Plug in your own Anthropic, OpenAI, Google Gemini or OpenRouter key, a free local model via Ollama or LM Studio, or a subscription you already have through the <code>agy</code>, <code>claude</code> or <code>codex</code> CLI.</p>
+      <p class="intro">Your grocery list, inventory, price scouting, exact-ID cross-store linking, smart cart planner, and parallel cart fills need <strong>no AI at all ($0)</strong>. AI is optional and powers only two features: <strong>dinner recipes</strong> and <strong>store-brand close-match search</strong>. Plug in your own Anthropic, OpenAI, Google Gemini or OpenRouter key, a free local model via Ollama or LM Studio, or a subscription you already have through the <code>agy</code>, <code>claude</code> or <code>codex</code> CLI. Keep several connected and switch between them in the app.</p>
 
       <div class="pricing-grid">
         <div>
@@ -247,13 +247,13 @@
               <tr role="row"><th role="rowheader" scope="row">agy / claude / codex CLI</th><td role="cell" class="unit">Helium / sonnet / gpt-6-astra</td><td role="cell" class="cost">Your plan</td></tr>
             </tbody>
           </table>
-          <p class="footnote">Zero vendor AI SDKs. Pick the recipe and matcher models in the app, and add your own to the list with <code>AI_MODELS</code> in <code>.env</code>. Subscription CLIs need Pantry on local Node, not Docker, and their usage is not tracked by Pantry.</p>
+          <p class="footnote">Zero vendor AI SDKs. Pick the provider, model and effort level for each job in the app, and add your own models with <code>AI_MODELS</code> in <code>.env</code>. Subscription CLIs are off until you turn them on in Stores &amp; settings, need Pantry on local Node, not Docker, and are not tracked by Pantry.</p>
         </div>
         <aside class="cap" aria-labelledby="cap-title">
           <h3 id="cap-title">Where AI runs (and where it does not)</h3>
           <p><strong>No AI needed:</strong> grocery list, on-hand inventory, restock cadences, exact product-ID matching across stores, price scouting, smart cart planning, and parallel cart fills.</p>
           <p><strong>Optional AI (2 spots):</strong> generating 4 dinner recipes from inventory, and finding store-brand equivalents when another store does not share an exact product ID.</p>
-          <p class="caveat">Leave the AI section blank to run at $0, point <code>AI_BASE_URL</code> at local Ollama, or set a spend cap in your cloud provider's billing console. A subscription CLI never falls back to an API key.</p>
+          <p class="caveat">Leave the AI section blank to run at $0, point <code>AI_BASE_URL</code> at local Ollama, or set a spend cap in your cloud provider's billing console. A subscription CLI never falls back to an API key: turn off the provider in use, and AI pauses until you pick another.</p>
         </aside>
       </div>
     </div>

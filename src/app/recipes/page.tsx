@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { ChevronRight, KeyRound, TriangleAlert, Users } from "lucide-react";
 import { aiForHousehold } from "@/lib/ai-prefs";
@@ -26,9 +27,9 @@ export default async function RecipesPage() {
     });
     const favoriteCount = await tx.recipe.count({ where: { favorite: true } });
     const inventoryCount = await tx.item.count({ where: { onHand: { gt: 0 } } });
-    return { aiStatus: aiForHousehold(household.aiPrefs), isSet: household.mealProfile !== null, profile: readMealProfile(household.mealProfile), suggestions, favoriteCount, inventoryCount };
+    return { aiPrefs: household.aiPrefs, isSet: household.mealProfile !== null, profile: readMealProfile(household.mealProfile), suggestions, favoriteCount, inventoryCount };
   });
-  const { profile, aiStatus } = data;
+  const { profile } = data;
   const who = describeHousehold(profile);
 
   const texts: [name: "kidAges" | "allergies" | "dietaryNotes" | "dislikes" | "likes" | "adultPreferences", label: string, example: string][] = [
@@ -48,41 +49,9 @@ export default async function RecipesPage() {
 
       <RecipeTabs active="suggestions" favoriteCount={data.favoriteCount} />
 
-      {aiStatus.state === "disabled" && (
-        <Callout tone="warn" icon={KeyRound} title="Recipes need an AI provider">
-          <p>
-            Set <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code> or <code>GEMINI_API_KEY</code> in <code>.env</code>,
-            or point <code>AI_BASE_URL</code> at a local OpenAI-compatible server such as Ollama. With a key, requests are
-            billed to your own account. Or set <code>AI_PROVIDER</code> to <code>agy</code>, <code>claude</code> or{" "}
-            <code>codex</code> to use a subscription CLI you are signed in to on this machine (local Node, not Docker).
-            Everything else in Pantry works without AI.
-          </p>
-          <p className="mt-2"><EnvReloadHint /></p>
-        </Callout>
-      )}
-      {aiStatus.state === "invalid" && (
-        <Callout tone="warn" icon={TriangleAlert} title="The AI settings need a fix">
-          <p>{aiStatus.error} Everything else in Pantry keeps working.</p>
-          <p className="mt-2"><EnvReloadHint /></p>
-        </Callout>
-      )}
-
-      {aiStatus.state === "unavailable" && (
-        <Callout tone="warn" icon={TriangleAlert} title="Pick an AI mode to go on">
-          <p>{aiStatus.error} Nothing is sent until then.</p>
-          <p className="mt-2"><Link href="/settings" className="underline">Open Stores & settings</Link></p>
-        </Callout>
-      )}
-
-      <section className="grid gap-3">
-        <GenerateButton ai={aiStatus.state === "ready" ? aiStatus : null} />
-        {aiStatus.state === "ready" && (
-          <p className="text-[0.8rem] text-text-3 wrap-anywhere">
-            Using {aiStatus.label}. The model picked here is for one batch; <Link href="/settings" className="underline">Stores & settings</Link> has the default.
-          </p>
-        )}
-        <p className="text-[0.8rem] text-text-3">Each batch replaces this list. Favorites and ratings are kept, and shape the next batch.</p>
-      </section>
+      <Suspense fallback={<p role="status" className="surface-card p-5 text-sm text-text-3">Checking your AI provider…</p>}>
+        <Generate aiPrefs={data.aiPrefs} />
+      </Suspense>
 
       <details className="group/profile surface-card">
         <summary className={`${summaryReset} flex min-h-12 items-center gap-2.5 rounded-2xl px-4 py-2.5 text-[0.92rem] font-medium transition-colors hover:bg-bg-2`}>
@@ -120,5 +89,49 @@ export default async function RecipesPage() {
         {data.suggestions.map((r) => <RecipeCard key={r.id} r={r} kids={profile.kids} />)}
       </section>
     </main>
+  );
+}
+
+/** The button, or why there is none. On its own, since checking a subscription CLI can take some seconds. */
+async function Generate({ aiPrefs }: { aiPrefs: unknown }) {
+  const ai = await aiForHousehold(aiPrefs);
+  return (
+    <>
+      {ai.state === "disabled" && (
+        <Callout tone="warn" icon={KeyRound} title="Recipes need an AI provider">
+          <p>
+            Set <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code> or <code>GEMINI_API_KEY</code> in <code>.env</code>,
+            or point <code>AI_BASE_URL</code> at a local OpenAI-compatible server such as Ollama. With a key, requests are
+            billed to your own account. Or turn on a subscription CLI you are signed in to on this machine (<code>agy</code>,{" "}
+            <code>claude</code> or <code>codex</code>; local Node, not Docker) in{" "}
+            <Link href="/settings" className="underline">Stores & settings</Link>. Everything else in Pantry works without AI.
+          </p>
+          <p className="mt-2"><EnvReloadHint /></p>
+        </Callout>
+      )}
+      {ai.state === "invalid" && (
+        <Callout tone="warn" icon={TriangleAlert} title="The AI settings need a fix">
+          <p>{ai.error} Everything else in Pantry keeps working.</p>
+          <p className="mt-2"><EnvReloadHint /></p>
+        </Callout>
+      )}
+
+      {ai.state === "unavailable" && (
+        <Callout tone="warn" icon={TriangleAlert} title="Pick an AI provider to go on">
+          <p>{ai.error} Nothing is sent until then.</p>
+          <p className="mt-2"><Link href="/settings" className="underline">Open Stores & settings</Link></p>
+        </Callout>
+      )}
+
+      <section className="grid gap-3">
+        <GenerateButton ai={ai.state === "ready" ? ai : null} />
+        {ai.state === "ready" && (
+          <p className="text-[0.8rem] text-text-3 wrap-anywhere">
+            What you pick here is for one batch; <Link href="/settings" className="underline">Stores & settings</Link> has the default ({ai.label}).
+          </p>
+        )}
+        <p className="text-[0.8rem] text-text-3">Each batch replaces this list. Favorites and ratings are kept, and shape the next batch.</p>
+      </section>
+    </>
   );
 }

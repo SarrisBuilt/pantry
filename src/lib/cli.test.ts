@@ -39,7 +39,9 @@ afterEach(() => {
 });
 
 /** Tokens like the real one, as far as Pantry reads it: the claims in the middle, with the end in them. */
-const claims = (json: string) => `x.${Buffer.from(json).toString("base64url")}.x`;
+const part = (text: string) => Buffer.from(text).toString("base64url");
+const HEADER = part('{"alg":"RS256"}');
+const claims = (json: string) => [HEADER, part(json), part("signature")].join(".");
 const token = (endsInMs: number) => claims(JSON.stringify({ exp: Math.floor((Date.now() + endsInMs) / 1_000) }));
 const DAY = 86_400_000;
 const CHATGPT = { auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { access_token: token(DAY), refresh_token: "r" } };
@@ -258,7 +260,7 @@ test("claude: the exact arguments", async (t) => {
   assert.deepEqual(run.args, [
     "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--json-schema", JSON.stringify(schemaFor("claude")),
     "--system-prompt", system, "--tools", "", "--setting-sources", "", "--safe-mode", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-    "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--model", "opus",
+    "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--effort", "high", "--model", "opus",
   ]);
   assert.match(system, /^SYS\n\nUse no tools.*one exception.*StructuredOutput\.$/);
   assert.equal("maximum" in (schemaFor("claude") as any).properties.n, false, "limits Claude refuses are left out");
@@ -276,7 +278,8 @@ test("codex: the exact arguments", async (t) => {
   assert.deepEqual(run.args, [
     "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
     ...["shell_tool", "unified_exec", "apps", "browser_use", "computer_use", "image_generation", "multi_agent"].flatMap((f) => ["--disable", f]),
-    "--sandbox", "read-only", "-c", 'web_search="disabled"', "-c", "mcp_servers={}", "-C", run.cwd, "-m", "gpt-6-astra", "--json", "--output-schema", schemaFile, "-",
+    "--sandbox", "read-only", "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
+    "-c", "project_doc_max_bytes=0", "-c", 'model_reasoning_effort="medium"', "-C", run.cwd, "-m", "gpt-6-astra", "--json", "--output-schema", schemaFile, "-",
   ]);
   // Both run in one folder, with one home. The user's AGENTS.md, skills and
   // settings are not there to be found, only a private copy of the sign-in.
@@ -315,6 +318,43 @@ test("the gate says no to anything, also to nothing at all", () => {
   for (const input of ["", "not json", "{}", "x".repeat(300_000)]) {
     const said = spawnSync(process.execPath, [gate], { input, encoding: "utf8" });
     assert.deepEqual([said.status, JSON.parse(said.stdout).decision], [0, "deny"]);
+  }
+});
+
+test("claude and codex: the effort is passed on as it is, or left out", async (t) => {
+  const TO_MAX = ["default", "low", "medium", "high", "xhigh", "max"];
+  const cases: [CliProvider, string, string[]][] = [
+    ["claude", "opus", TO_MAX], ["claude", "sonnet", TO_MAX], ["claude", "custom", ["default"]], ["claude", "haiku", [""]],
+    ["codex", "gpt-6-astra", [...TO_MAX, "ultra"]], ["codex", "gpt-5.6-luna", TO_MAX], ["codex", "custom", ["default"]],
+    ["agy", "gemini-helium-high", [""]],
+  ];
+  for (const [who, model, efforts] of cases) {
+    const a = setup(t, who, {}, { AI_MODELS: "custom" });
+    for (const effort of efforts) {
+      assert.deepEqual(await a.ask({ target: { mode: "subscription", provider: who, model, effort } }), ANSWER);
+      const { args } = a.cli.log().filter((l) => l.args).at(-1);
+      const said = args.filter((arg: string, i: number) => /effort/.test(arg) || args[i - 1] === "--effort");
+      const sent = who === "claude" ? ["--effort", effort] : [`model_reasoning_effort="${effort}"`];
+      assert.deepEqual(said, ["", "default"].includes(effort) ? [] : sent, `${who} ${model} ${effort}`);
+      if (who === "codex") assert.ok(args.includes("project_doc_max_bytes=0"));
+    }
+  }
+});
+
+test("AI_EFFORT=default starts claude and codex without any word about effort, and blank with their usual one", async (t) => {
+  const argsOf = async (who: CliProvider, env: Record<string, string>, more = {}) => {
+    const a = setup(t, who, {}, env);
+    await a.ask(more);
+    return a.cli.log().findLast((l) => l.asked).args.join(" ");
+  };
+  for (const [who, usual] of [["claude", "--effort high"], ["codex", 'model_reasoning_effort="medium"']] as const) {
+    assert.ok((await argsOf(who, {})).includes(usual), who);
+    for (const role of ["recipe", "matcher"]) {
+      for (const env of [{ AI_EFFORT: "default" }, { AI_EFFORT: "low", [`${who.toUpperCase()}_EFFORT`]: "Default" }]) {
+        assert.doesNotMatch(await argsOf(who, env, { role }), /effort/, `${who} ${JSON.stringify(env)}`);
+      }
+    }
+    assert.match(await argsOf(who, { AI_EFFORT: "low" }), who === "claude" ? /--effort low / : /model_reasoning_effort="low"/);
   }
 });
 
@@ -363,6 +403,12 @@ test("codex: only a private file with a ChatGPT sign-in is used, and nothing els
     ["not an object", (h) => signIn(h, "null")],
     ["no tokens", (h) => signIn(h, { ...CHATGPT, tokens: undefined })],
     ["no access token", (h) => signIn(h, { ...CHATGPT, tokens: { refresh_token: "r" } })],
+    // Good claims, but not three parts exactly as base64url writes them with an object in the first two.
+    ...[[1, 2], [0, 1], [0, 1, 2, 2], [0, 0, 1, 2]].map((of) => of.map((i) => token(DAY).split(".")[i]).join(".")).concat(
+      token(DAY).replace(HEADER, ""), token(DAY).replace(HEADER, part("[]")), token(DAY).replace(HEADER, part("null")), token(DAY).replace(HEADER, part("x")),
+      `${token(DAY)}=`, `${token(DAY)}!`, ` ${token(DAY)}`, `${token(DAY)}\n`, token(DAY).replace(/\.[^.]*$/, "."), token(DAY).replace(/\.[^.]*$/, ".x"),
+      claims(`[${Math.floor(Date.now() / 1_000) + 99_999}]`),
+    ).map((access_token): [string, (home: string) => void] => [`"${access_token}" is not a token`, (h) => signIn(h, { ...CHATGPT, tokens: { access_token } })]),
     ...["", "not-a-jwt", "x..x", "x.!!!.x", claims("{"), claims("null"), claims("{}"), claims('{"exp":null}'), claims('{"exp":"9999999999"}'), claims('{"exp":true}'), claims('{"exp":[9999999999]}'), claims('{"exp":1e999}')].map(
       (access_token): [string, (home: string) => void] => [`no readable end in "${access_token}"`, (h) => signIn(h, { ...CHATGPT, tokens: { access_token } })],
     ),
@@ -392,7 +438,8 @@ test("codex: a sign-in that is swapped after the check does not change who answe
 });
 
 test("codex: a token that is about to be renewed is left to the user", async (t) => {
-  for (const [endsIn, ok] of [[-DAY, false], [9 * 60_000, false], [11 * 60_000, true]] as const) {
+  // Ten minutes of margin, on top of the three the question may take.
+  for (const [endsIn, ok] of [[-DAY, false], [9 * 60_000, false], [12 * 60_000, false], [14 * 60_000, true]] as const) {
     const a = setup(t, "codex");
     signIn(a.home, { ...CHATGPT, tokens: { access_token: token(endsIn) } });
     if (ok) assert.deepEqual(await a.ask(), ANSWER);
@@ -593,7 +640,8 @@ test("what goes wrong is said in plain words, and never costs an API call", asyn
     assert.match(shown, words, JSON.stringify(play));
     assert.doesNotMatch(shown, /boom|ya29|not-real/);
   }
-  assert.match(logged.join(), /boom \[hidden\]/, "the server log says more, without the token");
+  assert.ok(logged.includes("[ai] agy: crashed: exit 1") && logged.includes("[ai] claude: crashed: exit 2"), "the server log has the exit code");
+  assert.doesNotMatch(logged.join(), /boom|ya29|not-real/, "and nothing of what the program wrote");
   // A notice is not a failure.
   const notice = { type: "item.completed", item: { type: "error", message: "Falling back to HTTPS transport." } };
   assert.deepEqual(await setup(t, "codex", { lines: [{ type: "error", message: "Reconnecting" }, notice, ...done, { type: "turn.completed" }] }).ask(), ANSWER);

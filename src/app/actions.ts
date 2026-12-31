@@ -1,7 +1,8 @@
 "use server";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
-import { changeAiPrefs } from "@/lib/ai-prefs";
+import { checkSubscriptions, providerLabel } from "@/lib/ai";
+import { changeAiPrefs, changeSubscription, updateAiPrefs } from "@/lib/ai-prefs";
 import { requireSession } from "@/lib/auth";
 import { withHouseholdScope } from "@/lib/tenant";
 import { isDue } from "@/lib/cadence";
@@ -18,6 +19,7 @@ import { Prisma } from "@prisma/client";
 
 const BUSY = "Another run is using the browser. Try again in a moment.";
 const id = z.coerce.number().int().positive();
+const CLI_PROVIDER = z.enum(["agy", "claude", "codex"]);
 
 // Empty string → null; otherwise an int in range. HTML number inputs always
 // post "" when blank, so optional-number fields need this shape.
@@ -356,7 +358,7 @@ export async function generateRecipesAction(_prev: RecipeActionResult | null, fo
   const text = (name: string) => String(formData.get(name) ?? "");
   try {
     const { generateRecipes } = await import("@/lib/recipes");
-    const out = await generateRecipes(householdId, { model: text("model"), choice: text("choice") });
+    const out = await generateRecipes(householdId, { choice: text("choice"), model: text("model"), effort: text("effort") });
     if ("error" in out) return { ok: false, message: out.error };
     revalidatePath("/recipes");
     revalidatePath("/recipes/favorites");
@@ -433,22 +435,49 @@ export async function saveMealProfileAction(formData: FormData) {
 
 export type AiPrefsResult = { ok: boolean; message: string };
 
+function aiPrefsChanged() {
+  revalidatePath("/settings");
+  revalidatePath("/recipes");
+}
+
+/** The provider to use, and the model and effort for each job. */
 export async function saveAiPrefsAction(_prev: AiPrefsResult | null, formData: FormData): Promise<AiPrefsResult> {
   const { householdId } = await requireSession();
-  const result = await withHouseholdScope<AiPrefsResult>(householdId, async (tx) => {
-    const { aiPrefs } = await tx.household.findUniqueOrThrow({ where: { id: householdId } });
-    const out = changeAiPrefs(aiPrefs, {
-      choice: formData.get("choice"), recipe: formData.get("recipe"), matcher: formData.get("matcher"),
-    });
-    if ("error" in out) return { ok: false, message: out.error };
-    await tx.household.update({ where: { id: householdId }, data: { aiPrefs: out.prefs as Prisma.InputJsonObject } });
-    return { ok: true, message: "Saved. New recipes and matches use this." };
-  });
-  if (result.ok) {
-    revalidatePath("/settings");
-    revalidatePath("/recipes");
-  }
-  return result;
+  // Before the transaction, which should not wait for programs to start.
+  const subs = await checkSubscriptions();
+  const out = await updateAiPrefs(householdId, (saved) =>
+    changeAiPrefs(saved, {
+      choice: formData.get("choice"),
+      recipe: formData.get("recipe"), recipeEffort: formData.get("recipeEffort"),
+      matcher: formData.get("matcher"), matcherEffort: formData.get("matcherEffort"),
+    }, subs),
+  );
+  if ("error" in out) return { ok: false, message: out.error };
+  aiPrefsChanged();
+  return { ok: true, message: "Saved. New recipes and matches use this." };
+}
+
+/** Turns one subscription CLI on or off for this household. */
+export async function setSubscriptionAction(_prev: AiPrefsResult | null, formData: FormData): Promise<AiPrefsResult> {
+  const { householdId } = await requireSession();
+  const on = formData.get("on") === "1";
+  const provider = CLI_PROVIDER.safeParse(formData.get("provider"));
+  if (!provider.success) return { ok: false, message: "That is not a subscription Pantry knows. Reload the page and try again." };
+  // Turning one off never waits for it.
+  const subs = on ? await checkSubscriptions([provider.data]) : [];
+  const out = await updateAiPrefs(householdId, (saved) => changeSubscription(saved, provider.data, on, subs));
+  if ("error" in out) return { ok: false, message: out.error };
+  aiPrefsChanged();
+  return { ok: true, message: `${providerLabel(provider.data)} is ${on ? "on" : "off"}.` };
+}
+
+/** Looks again at how the subscription CLIs are signed in. Asks none of them a question. */
+export async function refreshSubscriptionsAction(): Promise<AiPrefsResult> {
+  const { householdId } = await requireSession();
+  await withHouseholdScope(householdId, (tx) => tx.household.findUniqueOrThrow({ where: { id: householdId }, select: { id: true } }));
+  const connected = (await checkSubscriptions(undefined, true)).filter((s) => s.connected).length;
+  aiPrefsChanged();
+  return { ok: true, message: `Checked just now: ${connected} connected.` };
 }
 
 // ---------------------------------------------------------------------------

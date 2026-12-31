@@ -1,16 +1,82 @@
 "use client";
 import { useActionState, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import type { AiChoice } from "@/lib/ai";
-import { saveAiPrefsAction, type AiPrefsResult } from "../actions";
+import { refreshSubscriptionsAction, saveAiPrefsAction, setSubscriptionAction, type AiPrefsResult } from "../actions";
+import { fieldsKey, ModelFields, ProviderOptions } from "../ModelFields";
 import { submitKeeping } from "../submitKeeping";
 import { okText } from "../ui";
 
-const MODE_LABELS = { subscription: "Subscription", api: "API" } as const;
+/** A subscription CLI as this page shows it. `note` says why it is not connected. */
+export type SubscriptionRow = { provider: string; label: string; connected: boolean; note: string; on: boolean };
+
+const Result = ({ state, pending }: { state: AiPrefsResult | null; pending: boolean }) =>
+  state && !pending && <p role="status" className={`text-[0.8rem] wrap-anywhere ${okText(state.ok)}`}>{state.message}</p>;
+
+/** What the CLIs on this server are signed in to, and a switch for each. */
+export function SubscriptionList({ rows }: { rows: SubscriptionRow[] }) {
+  const [state, refresh, pending] = useActionState<AiPrefsResult | null>(refreshSubscriptionsAction, null);
+  return (
+    <div className="grid min-w-0 gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h3 className="text-[0.95rem] font-semibold tracking-tight text-text-1">Connected subscription CLIs</h3>
+        <form action={refresh} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <Result state={state} pending={pending} />
+          <button disabled={pending} aria-busy={pending} className="btn btn-sm btn-secondary">
+            <RefreshCw className={`size-3.5 shrink-0 ${pending ? "animate-spin" : ""}`} />
+            {pending ? "Checking…" : "Refresh"}
+          </button>
+        </form>
+      </div>
+      <ul className="surface-raised divide-y divide-line">
+        {rows.map((row) => <SubscriptionSwitch key={row.provider} row={row} />)}
+      </ul>
+      <p className="text-[0.8rem] text-text-3">
+        Off until you turn one on. A subscription never falls back to an API key, and how much of it is used is not tracked here.
+        Needs Pantry on local Node, not Docker.
+      </p>
+    </div>
+  );
+}
+
+function SubscriptionSwitch({ row: { provider, label, connected, note, on } }: { row: SubscriptionRow }) {
+  const [state, action, pending] = useActionState<AiPrefsResult | null, FormData>(setSubscriptionAction, null);
+  return (
+    <li className="grid gap-1 px-3.5 py-2.5">
+      <form action={action} className="flex items-center gap-3">
+        <input type="hidden" name="provider" value={provider} />
+        <input type="hidden" name="on" value={on ? "0" : "1"} />
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="font-medium text-text-1">{label}</span>
+          <span className={`badge ${connected ? "border-brand-line bg-brand-lo text-brand" : on ? "border-warn-line bg-warn-lo text-warn" : "text-text-3"}`}>
+            {connected ? "Connected" : "Not connected"}
+          </span>
+        </span>
+        <span aria-hidden="true" className="w-7 text-right text-[0.8rem] font-medium text-text-3">{on ? "On" : "Off"}</span>
+        {/* One that is not connected can still be turned off. */}
+        <button
+          role="switch"
+          aria-checked={on}
+          aria-label={`Use ${label}`}
+          disabled={pending || (!on && !connected)}
+          className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+            on ? "border-brand bg-brand" : "border-(--field-line) bg-bg-3"
+          }`}
+        >
+          <span className={`size-4.5 rounded-full transition-transform ${on ? "translate-x-5 bg-brand-on" : "bg-text-2"}`} />
+        </button>
+      </form>
+      {!connected && note && <p className="text-[0.8rem] text-text-3 wrap-anywhere">{note}</p>}
+      {/* When it worked, the switch says so. */}
+      {state && !state.ok && <Result state={state} pending={pending} />}
+    </li>
+  );
+}
 
 /**
- * Picks the mode, when there is something to pick, and the model for each job.
- * `active`: the key of the choice in use, or null when the saved one is gone.
- * Then nothing is preselected: a mode decides who pays.
+ * Picks the provider, and the model and effort for each job. `active`: the key
+ * of the choice in use, or null when the saved one is gone. Then nothing is
+ * preselected: a provider decides who pays.
  */
 export function AiSettingsForm({ choices, active }: { choices: AiChoice[]; active: string | null }) {
   const [state, action, pending] = useActionState<AiPrefsResult | null, FormData>(saveAiPrefsAction, null);
@@ -19,50 +85,28 @@ export function AiSettingsForm({ choices, active }: { choices: AiChoice[]; activ
 
   return (
     <form onSubmit={submitKeeping(action)} className="grid gap-4">
-      {choices.length > 1 || !choice || !active ? (
-        <fieldset className="grid min-w-0 gap-1.5">
-          <legend className="mb-1.5 text-[0.78rem] font-medium">Use AI through</legend>
-          <div className="flex flex-wrap gap-1 justify-self-start rounded-xl border border-line bg-bg-2 p-1">
-            {choices.map((c) => (
-              <label
-                key={c.key}
-                className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-4 text-sm font-semibold transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand ${
-                  c === choice ? "bg-brand text-brand-on" : "text-text-2 hover:bg-bg-3 hover:text-text-1"
-                }`}
-              >
-                <input type="radio" name="choice" value={c.key} checked={c === choice} onChange={() => setKey(c.key)} className="sr-only" />
-                {MODE_LABELS[c.mode]}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      ) : (
-        <input type="hidden" name="choice" value={choice.key} />
-      )}
+      <label className="field sm:max-w-sm">
+        Active provider
+        <select name="choice" value={choice?.key ?? ""} onChange={(e) => setKey(e.target.value)} className="field-input">
+          {!choice && <option value="" disabled>Pick one</option>}
+          <ProviderOptions choices={choices} />
+        </select>
+      </label>
       {choice && (
         <>
           <p>
-            Provider: <span className="text-text-1">{choice.label}</span>.{" "}
             {choice.mode === "subscription"
-              ? "Runs on the subscription this server's CLI is signed in to, and never falls back to an API key. How much of it is used is not tracked here. Needs Pantry on local Node, not Docker."
+              ? "Runs on the subscription this server's CLI is signed in to."
               : "Each request is billed to your own API key, or runs on your own server."}
           </p>
-          {/* A new key per choice, so that each list starts on its own saved model. */}
-          <div key={choice.key} className="grid gap-4 sm:grid-cols-2">
-            {([["recipe", "Recipe model", choice.recipeModel], ["matcher", "Matcher model", choice.matcherModel]] as const).map(([name, label, model]) => (
-              <label key={name} className="field">
-                {label}
-                <select name={name} defaultValue={model} className="field-input">
-                  {choice.models.map((m) => <option key={m}>{m}</option>)}
-                </select>
-              </label>
-            ))}
-          </div>
+          {([["recipe", "Recipe"], ["matcher", "Matcher"]] as const).map(([role, label]) => (
+            <ModelFields key={`${role} ${fieldsKey(choice, role)}`} choice={choice} role={role} label={label} names={{ model: role, effort: `${role}Effort` }} />
+          ))}
         </>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <button disabled={pending || !choice} className="btn btn-secondary">{pending ? "Saving…" : "Save"}</button>
-        {state && !pending && <p role="status" className={`text-[0.8rem] ${okText(state.ok)}`}>{state.message}</p>}
+        <Result state={state} pending={pending} />
       </div>
     </form>
   );
