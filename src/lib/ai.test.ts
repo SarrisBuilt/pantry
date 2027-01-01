@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { generateStructuredJson, getAiStatus, isBinary, toProviderJsonSchema, type AiProvider as AnyProvider } from "./ai.ts";
+import { appendCustomApiModels, badApiModelName, generateStructuredJson, getAiStatus, isBinary, toProviderJsonSchema, type AiProvider as AnyProvider } from "./ai.ts";
 import type { CliProvider } from "./cli-providers.ts";
 import { makeTempDir, removeTempDir } from "./test-cli-stubs.mjs";
 import { FAKE_TENANT, stubModules } from "./test-stubs.mjs";
@@ -456,6 +456,71 @@ test("nothing is guessed about a model Pantry does not know, and .env can say wh
   const error = invalidError({ ...LOCAL, AI_CUSTOM_EFFORTS: "low,sk-pasted" });
   assert.match(error, /^AI_CUSTOM_EFFORTS in \.env must be a list of efforts/);
   assert.ok(!error.includes("sk-pasted"));
+});
+
+test("which model IDs can be added in the app", () => {
+  const everywhere = ["mine", "gemini-2.5-pro", "gpt-5.4", "a_b.c-1", "x".repeat(120)];
+  const nowhere = [
+    undefined, null, 5, {}, ["mine"], "", " ", " mine", "mine ", "my model", "a\tb", "a\nb", "a b", "a\u0000b", "a\u007fb", "x".repeat(121),
+    "-m", "--yolo", "a?b", "a#b", "a%b", "a%2Fb", "a%3Ab", "..", "../x", "a/../b", "a..b",
+  ];
+  const notForGemini = ["maker/model", "llama3.2-vision:11b", "a:generateContent", "models/x", "a\\b", ".", "modél", "a&b", "a@b"];
+  for (const provider of PROVIDERS) {
+    for (const id of everywhere) assert.equal(badApiModelName(provider, id), false, `${provider} ${id}`);
+    for (const id of nowhere) assert.equal(badApiModelName(provider, id), true, `${provider} ${JSON.stringify(id)}`);
+    for (const id of notForGemini) assert.equal(badApiModelName(provider, id), provider === "gemini", `${provider} ${id}`);
+  }
+});
+
+test("models added in the app come last, own nothing that was there, and get no effort that is a guess", () => {
+  const choiceOf = (env: Record<string, string>) => chosen(env).choices[0];
+  const added = (env: Record<string, string>, ids: string[]) => appendCustomApiModels(choiceOf(env), ids).models.filter((m) => m.source === "settings");
+  for (const provider of ["anthropic", "openai", "gemini"] as const) {
+    assert.deepEqual(added(ENV[provider], ["mine"]), [{ id: "mine", label: "mine", efforts: ["default"], defaultEffort: "default", source: "settings" }]);
+  }
+  const TO_XHIGH = ["default", "low", "medium", "high", "xhigh"];
+  assert.deepEqual(added(LOCAL, ["maker/model"]), [{ id: "maker/model", label: "maker/model", efforts: TO_XHIGH, defaultEffort: "default", source: "settings" }]);
+  // .env says which ones they take, and they still start on the provider's own.
+  assert.deepEqual(added({ ...ENV.openai, AI_CUSTOM_EFFORTS: "low", OPENAI_CUSTOM_EFFORTS: "high", AI_EFFORT: "high" }, ["mine"]).map((m) => [m.efforts, m.defaultEffort]), [[["default", "high"], "default"]]);
+  assert.deepEqual(added({ ...LOCAL, AI_CUSTOM_EFFORTS: "max" }, ["mine"])[0].efforts, ["default", "max"]);
+  // One that is misspelled, which .env alone never gets to, neither breaks the page nor counts.
+  assert.deepEqual(added({ ...ENV.openai, AI_CUSTOM_EFFORTS: "hgih" }, ["mine"])[0].efforts, ["default"]);
+
+  const env = { ...ENV.openai, AI_MODELS: "from-env" };
+  const before = choiceOf(env);
+  const after = appendCustomApiModels(before, ["gpt-6.2-sol", "from-env", "b", "a", "b", "a b", "-x"]);
+  assert.deepEqual(after.models.slice(0, before.models.length), before.models);
+  assert.deepEqual(after.models.slice(before.models.length).map((m) => m.id), ["b", "a"]);
+  assert.equal(after.recipeModel, before.recipeModel);
+  // As many as there is room for, the others first.
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `m${i}`);
+  const full = (own: number) => appendCustomApiModels(choiceOf({ ...ENV.openai, AI_MODELS: many(own).join() }), ["a", "b", "c"]).models.slice(own + 3).map((m) => m.id);
+  assert.deepEqual([full(44), full(45), full(47)], [["a", "b", "c"], ["a", "b"], []]);
+  // Not for a subscription.
+  for (const AI_PROVIDER of ["claude", "codex", "agy"]) {
+    const sub = choiceOf({ AI_PROVIDER });
+    assert.equal(appendCustomApiModels(sub, ["mine"]), sub);
+  }
+});
+
+test("a model added in the app is one plain part of Gemini's address, or nothing is sent", async () => {
+  setEnv(ENV.gemini);
+  const { impl, sent } = fakeFetch(gemini([{ text: '{"ok":true}' }]));
+  const target = (model: string, more = {}) => ({ mode: "api", provider: "gemini", model, effort: "default", custom: true, ...more });
+  assert.deepEqual(await ask(impl, { target: target("gemini-2.5-pro") }), { ok: true });
+  assert.equal(sent[0].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent");
+  assert.equal(new URL(sent[0].url).pathname.split("/").length, 4);
+  assert.equal(sent[0].body.generationConfig.thinkingConfig, undefined, "nothing about effort");
+  for (const id of ["..", ".", "a/b", "a%2Fb", "a%3Ab", "a:b", "a\\b", "../../v1/files", "a?key=x", "a#b", "a b"]) {
+    assert.match(await failure(ask(impl, { target: target(id) })), /not set up here/, id);
+  }
+  // An effort it was never offered with, and one nobody says was added.
+  assert.match(await failure(ask(impl, { target: target("gemini-2.5-pro", { effort: "high" }) })), /not set up here/);
+  assert.match(await failure(ask(impl, { target: target("gemini-2.5-pro", { custom: undefined }) })), /not set up here/);
+  // That word is worth nothing for a subscription.
+  setEnv({ AI_PROVIDER: "claude", CLAUDE_BIN: "/nowhere/claude" });
+  assert.match(await failure(ask(impl, { target: { mode: "subscription", provider: "claude", model: "mine", effort: "default", custom: true } })), /not set up here/);
+  assert.equal(sent.length, 1);
 });
 
 test("AI_EFFORT counts wherever it is known, and a provider's own comes first", () => {

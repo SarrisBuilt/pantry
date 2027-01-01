@@ -2,7 +2,6 @@
 
 **Self-hosted grocery list, pantry tracker, and fill-only Instacart cart builder. Skip the Sunday store-hopping.**
 
-[![Live Site](https://img.shields.io/badge/Site-pantry.sarrisbuilt.com-92E393)](https://pantry.sarrisbuilt.com)
 [![Node >= 24](https://img.shields.io/badge/Node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![Fill-Only Carts](https://img.shields.io/badge/Instacart-fill--only-92E393)](#privacy-safety--security)
 [![Docker Ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#quickstart)
@@ -131,10 +130,11 @@ Pantry talks directly to whichever provider you choose: over HTTP with Node 24's
   | Anthropic | `claude-sonnet-4-6`: `low`, `medium`, `high`, `max`. The 5.5 and 5.6 models: also `xhigh`. `claude-haiku-4-5`: none. |
   | OpenAI | `low`, `medium`, `high`, `xhigh` |
   | Google Gemini | `gemini-3.5-flash-lite`: `minimal`, `low`, `medium`, `high`. `gemini-3.8-flash`: the same without `minimal`. |
-  | Models you add yourself | None, unless you list what they take in `AI_CUSTOM_EFFORTS` (or one provider's own, such as `COMPATIBLE_CUSTOM_EFFORTS=low,medium,high`). Pantry does not guess. |
+  | Models you add yourself | None, unless you list what they take in `AI_CUSTOM_EFFORTS` (or one provider's own, such as `COMPATIBLE_CUSTOM_EFFORTS=low,medium,high`). Pantry does not guess. Only a model added in the app to an OpenAI-compatible server can be set to `low`, `medium`, `high` or `xhigh` without that; whether the server takes it is up to the server. |
 
   Every model with levels also has `default`, which sends nothing and leaves it to the provider. Without a pick, the Claude CLI starts on `high`, the Codex CLI on `medium`, and the APIs on `default`. Higher levels take longer and use more of your plan or budget.
-- **More models:** `AI_MODELS` adds to the list of the default provider, and `ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`, `COMPATIBLE_MODELS`, `CLAUDE_MODELS` or `CODEX_MODELS` to that of one provider (comma separated, 50 per provider in all).
+- **Your own API models, added in the app:** the API models Pantry lists are only defaults. With an API provider picked, **Stores & settings** has **Custom API models**: type a model ID (`gemini-2.5-pro`, `provider/model` for OpenRouter, `llama3.2-vision:11b` for Ollama) and **Add** it, then pick it for a job and save. No change to `.env` and no restart. **Remove** takes it off again, once no job is saved with it. Pantry does not check that the provider has such a model. They are saved per household, and the subscription CLIs keep their own lists.
+- **More models in `.env`:** `AI_MODELS` adds to the list of the default provider, and `ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`, `COMPATIBLE_MODELS`, `CLAUDE_MODELS` or `CODEX_MODELS` to that of one provider (comma separated, 50 per provider in all, those added in the app included). These cannot be removed in the app.
 - **Defaults in `.env`:** `AI_MODEL` (both jobs), `AI_RECIPE_MODEL`, or `AI_MATCHER_MODEL`, and `AI_EFFORT` (or one provider's own, such as `CLAUDE_EFFORT`). What is picked in the app wins while it is still on the list.
 - For `AI_BASE_URL`, include the API prefix (usually `/v1`, e.g. `http://127.0.0.1:11434/v1` for local Ollama or `https://openrouter.ai/api/v1` for OpenRouter) and leave off `/chat/completions`. With Docker, use `http://host.docker.internal:11434/v1` for a server on the same machine (see [Local models with Docker](#local-models-with-docker)).
 - `AI_OUTPUT_MODE` (for `AI_BASE_URL` only) defaults to `auto` (`json_schema` first, falling back once to `json_object` if unsupported); you can also set `json_schema`, `json_object`, or `prompt`. Use `prompt` if your server refuses both formats.

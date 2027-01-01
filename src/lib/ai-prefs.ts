@@ -2,7 +2,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import {
-  checkSubscriptions, CLI_NAMES, findModel, getApiSettings, getEnvAi, providerLabel,
+  appendCustomApiModels, badApiModelName, checkSubscriptions, CLI_NAMES, findModel, getApiSettings, getEnvAi, MAX_MODELS, providerLabel,
   type AiChoice, type AiMode, type AiRole, type AiStatus, type AiTarget, type Subscription,
 } from "@/lib/ai";
 import type { CliProvider } from "@/lib/cli-providers";
@@ -13,7 +13,8 @@ import { withHouseholdScope } from "@/lib/tenant";
 // when the household says so, else when .env names it, else off. A saved model
 // or effort that is not on offer any more is ignored, and the default counts
 // again. A saved provider is not: another one is paid for in another way, so AI
-// stops until somebody picks again.
+// stops until somebody picks again. API models a household added by their ID are
+// kept here too, and never count for a subscription.
 
 const optional = <T extends z.ZodType>(schema: T) => schema.optional().catch(undefined);
 /** Something unreadable under a name is a no: only a clear yes turns a subscription on. */
@@ -30,11 +31,26 @@ const Prefs = z.object({
       z.object({ recipe: optional(z.string()), recipeEffort: optional(z.string()), matcher: optional(z.string()), matcherEffort: optional(z.string()) }).catch({}),
     ),
   ),
+  /** API models the household added itself, by route. */
+  customModels: optional(z.record(z.string(), z.array(z.string()).catch([]))),
 });
 export type AiPrefs = z.infer<typeof Prefs>;
 
 /** Read stored preferences: anything missing or malformed is as if it was never picked. */
 export const readAiPrefs = (json: unknown): AiPrefs => Prefs.catch({}).parse(json);
+
+/** The models this household added to one API choice, without any that cannot be used. */
+const addedModels = (prefs: AiPrefs, { key, provider }: AiChoice) =>
+  [...new Set(prefs.customModels?.[key])].filter((id) => !badApiModelName(provider, id));
+
+/** An API choice with those models: as many as fit on the list, and all of them to remove. What Pantry or .env has too is not the household's. */
+function withCustomModels(choice: AiChoice, added: string[]): AiChoice {
+  const full = appendCustomApiModels(choice, added);
+  const customModels = added
+    .filter((id) => !choice.models.some((m) => m.id === id))
+    .map((id) => ({ id, available: full.models.some((m) => m.id === id) }));
+  return { ...full, customModels };
+}
 
 const routeOf = (provider: CliProvider) => `subscription:${provider}`;
 
@@ -115,7 +131,7 @@ export function householdAi(json: unknown, subs: Subscription[]): HouseholdAi {
   const main = on.find((p) => routeOf(p) === route) ?? (on.length === 1 ? on[0] : undefined);
   const usable = [
     ...on.flatMap((p) => subs.find((s) => s.provider === p)?.[main && p !== main ? "alone" : "choice"] ?? []),
-    ...env.choices.filter((c) => c.mode === "api"),
+    ...env.choices.filter((c) => c.mode === "api").map((c) => withCustomModels(c, addedModels(prefs, c))),
   ];
   const choices = usable.map((c): AiChoice => {
     const saved = prefs.models?.[c.key];
@@ -200,7 +216,9 @@ export function targetFor(ai: Extract<HouseholdAi, { state: "ready" }>, role: Ai
   const choice = ai.choices.find((c) => c.key === (pick.choice || ai.key));
   if (!choice) return { error: "That AI provider is turned off or not connected any more. Reload the page and pick again." };
   const settled = settle(choice, role, pick.model ?? "", pick.effort ?? "");
-  return "error" in settled ? settled : { target: Object.freeze({ mode: choice.mode, provider: choice.provider, ...settled }) };
+  if ("error" in settled) return settled;
+  const custom = findModel(choice.models, settled.model)?.source === "settings";
+  return { target: Object.freeze({ mode: choice.mode, provider: choice.provider, ...settled, ...(custom && { custom }) }) };
 }
 
 type Change = { prefs: AiPrefs } | { error: string };
@@ -243,6 +261,46 @@ export function changeSubscription(json: unknown, cli: CliProvider, on: boolean,
   // and what is left there is an API key.
   if (!on && current === own) route = own;
   return { prefs: { ...prefs, enabledSubs: { ...prefs.enabledSubs, [cli]: on }, ...(route && { route, mode: "subscription" as const }) } };
+}
+
+/** The API choice a form is about, out of what is on offer now. */
+function apiChoice(json: unknown, routeKey: unknown, subs: Subscription[]): { choice: AiChoice } | { error: string } {
+  const ai = householdAi(json, subs);
+  const choice = "choices" in ai ? ai.choices.find((c) => c.key === routeKey && c.mode === "api") : undefined;
+  return choice ? { choice } : { error: "Models can only be added to or removed from an API provider that is set up in .env. Reload the page and try again." };
+}
+
+const withAdded = (prefs: AiPrefs, key: string, models: string[]): Change => ({ prefs: { ...prefs, customModels: { ...prefs.customModels, [key]: models } } });
+
+/** The preferences with one more model on the list of an API provider, or why it cannot be there. One that is there already changes nothing. */
+export function addCustomApiModel(json: unknown, routeKey: unknown, rawModel: unknown, subs: Subscription[]): Change {
+  const found = apiChoice(json, routeKey, subs);
+  if ("error" in found) return found;
+  const { choice } = found;
+  if (typeof rawModel !== "string" || badApiModelName(choice.provider, rawModel)) {
+    const gemini = choice.provider === "gemini" ? " For Gemini it is only letters, digits, dots, dashes and underscores." : "";
+    return { error: `That is not a model ID Pantry can use. It has 120 characters or less, no spaces, ?, #, % or two dots in a row, and does not start with a dash.${gemini}` };
+  }
+  const prefs = readAiPrefs(json);
+  if (choice.models.some((m) => m.id === rawModel)) return { prefs };
+  if (choice.models.length >= MAX_MODELS) return { error: `The list for ${choice.label} is full: ${MAX_MODELS} models, Pantry's own and those from .env included. Remove one first.` };
+  return withAdded(prefs, choice.key, [...addedModels(prefs, choice), rawModel]);
+}
+
+/** The preferences without a model the household added, or why it has to stay. One in use is never swapped for another here. */
+export function removeCustomApiModel(json: unknown, routeKey: unknown, model: unknown, subs: Subscription[]): Change {
+  const found = apiChoice(json, routeKey, subs);
+  if ("error" in found) return found;
+  const { choice } = found;
+  const prefs = readAiPrefs(json);
+  // Also one that the list has no room for now.
+  if (!choice.customModels?.some((m) => m.id === model)) {
+    return { error: `Only a model that was added here can be removed from the list for ${choice.label}. Pantry's own stay, and those from .env are changed there.` };
+  }
+  const saved = prefs.models?.[choice.key];
+  const jobs = [saved?.recipe === model && "Recipe", saved?.matcher === model && "Matcher"].filter(Boolean).join(" and ");
+  if (jobs) return { error: `${model} is the saved ${jobs} model for ${choice.label}. Pick and save another one there first, then remove it.` };
+  return withAdded(prefs, choice.key, addedModels(prefs, choice).filter((id) => id !== model));
 }
 
 /** Saves what `change` makes of this household's preferences, unless it finds an error. */

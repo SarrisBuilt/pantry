@@ -14,10 +14,10 @@ loadComponents();
 stubModules({
   "@/lib/tenant": FAKE_TENANT,
   "@prisma/client": "export const Prisma = {}",
-  "../actions": "export const refreshSubscriptionsAction = () => {}, saveAiPrefsAction = () => {}, setSubscriptionAction = () => {}, generateRecipesAction = () => {}",
+  "../actions": "export const addApiModelAction = () => {}, refreshSubscriptionsAction = () => {}, removeApiModelAction = () => {}, saveAiPrefsAction = () => {}, setSubscriptionAction = () => {}, generateRecipesAction = () => {}",
 });
 const { checkSubscriptions } = await import("../../lib/ai.ts");
-const { aiForHousehold, changeSubscription } = await import("../../lib/ai-prefs.ts");
+const { aiForHousehold, changeSubscription, householdAi, removeCustomApiModel } = await import("../../lib/ai-prefs.ts");
 // By name: the type check knows no .tsx in an import.
 const [settings, recipes] = ["./AiSection.tsx", "../recipes/GenerateButton.tsx"];
 const { AiSection } = await import(settings);
@@ -137,6 +137,53 @@ test("a saved provider that is gone is not replaced, and its switch still turns 
   const out = changeSubscription(prefs, "claude", false, []);
   assert.ok("prefs" in out);
   assert.equal(out.prefs.enabledSubs?.claude, false);
+});
+
+test("models can be added and removed under an API provider, and not under a subscription", async () => {
+  const env = { ...KEYS, AI_BASE_URL: "http://127.0.0.1:11434/v1", COMPATIBLE_MODELS: "llama3.1", AI_API_PROVIDERS: "openai,anthropic,gemini,openai-compatible", OPENAI_MODELS: "from-env" };
+  const customModels = { "api:openai": ["mine", "maker/other"], "subscription:claude": ["sneaky"] };
+  const on = { enabledSubs: { claude: true }, customModels };
+  const c = await card(env, { ...on, route: "api:openai", mode: "api" });
+  assert.match(c.text, /Save Custom API models Add a model by its ID Add mine Remove maker\/other Remove Models added here are billed directly to your provider key, or run on your own server\. .*OPENAI_CUSTOM_EFFORTS in \.env/);
+  assert.deepEqual([...c.html.matchAll(/aria-label="Remove ([^"]*)"/g)].map(([, id]) => id), ["mine", "maker/other"], "not Pantry's own, nor the one from .env");
+  const [main, add, ...removes] = c.html.slice(c.html.indexOf('<form class="grid gap-4">')).match(/<form[\s\S]*?<\/form>/g)!;
+  assert.match(main, /<option value="mine">mine<\/option>/);
+  assert.doesNotMatch(main, /Add a model/, "a form of its own");
+  assert.match(add, /<input type="hidden" name="choice" value="api:openai"\/>[\s\S]*<input [^>]*maxLength="120"/);
+  assert.deepEqual(removes.map((f) => f.match(/name="model" value="([^"]*)"/)![1]), ["mine", "maker/other"]);
+
+  for (const [route, example] of [["api:gemini", "gemini-2.5-pro"], ["api:openai", "gpt-5.4"], ["api:anthropic", "claude-opus-4-6"], ["api:openai-compatible", "llama3.2-vision:11b"]]) {
+    const { html } = await card(env, { route, mode: "api" });
+    assert.ok(html.includes(`placeholder="${example}"`), route);
+    assert.doesNotMatch(html, /aria-label="Remove/);
+  }
+  const sub = await card(env, { ...on, route: "subscription:claude", mode: "subscription" });
+  assert.equal(sub.picked, "subscription:claude");
+  for (const html of [sub.html, (await card({})).html]) assert.doesNotMatch(html, /Custom API models|Add a model|aria-label="Remove|sneaky|mine/);
+});
+
+test("added models that .env leaves no room for say so, and keep their Remove", async () => {
+  const removes = (html: string) => [...html.matchAll(/aria-label="Remove ([^"]*)"/g)].map(([, id]) => id);
+  const env = { ...KEYS, AI_API_PROVIDERS: "openai" };
+  let prefs: unknown = { route: "api:openai", mode: "api", customModels: { "api:openai": ["mine", "m0", "other"] } };
+  const before = await card(env, prefs);
+  assert.deepEqual(removes(before.html), ["mine", "m0", "other"]);
+  assert.doesNotMatch(before.text, /list is full/);
+
+  const ai = householdAi(null, []);
+  assert.ok(ai.state === "ready");
+  const full = { ...env, OPENAI_MODELS: Array.from({ length: 50 - ai.models.length }, (_, i) => `m${i}`).join() };
+  const c = await card(full, prefs);
+  assert.deepEqual(removes(c.html), ["mine", "other"], "m0 is .env's now");
+  assert.match(c.text, /mine Unavailable: list is full \(50 models\) Remove other Unavailable: list is full \(50 models\) Remove/);
+  assert.doesNotMatch(c.html, /<option value="(mine|other)"/, "and cannot be picked");
+
+  for (const [id, left] of [["mine", ["other"]], ["other", []]] as const) {
+    const out = removeCustomApiModel(prefs, "api:openai", id, []);
+    assert.ok("prefs" in out);
+    prefs = out.prefs;
+    assert.deepEqual(removes((await card(full, prefs)).html), left);
+  }
 });
 
 test("recipes offer only what can be used", async () => {

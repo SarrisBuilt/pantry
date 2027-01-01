@@ -7,7 +7,7 @@ import { FAKE_TENANT, stubModules } from "./test-stubs.mjs";
 
 stubModules({ "@/lib/tenant": FAKE_TENANT, "@prisma/client": "export const Prisma = {}" });
 const { checkSubscriptions } = await import("./ai.ts");
-const { aiForHousehold, changeAiPrefs, readAiPrefs } = await import("./ai-prefs.ts");
+const { addCustomApiModel, aiForHousehold, changeAiPrefs, householdAi, readAiPrefs, removeCustomApiModel, targetFor } = await import("./ai-prefs.ts");
 const { generateRecipes } = await import("./recipes.ts");
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -171,6 +171,141 @@ test("only what is on offer can be saved, and other picks are kept", async () =>
   for (const [picked, words] of refused) assert.match((await save(before, picked) as { error: string }).error, words, JSON.stringify(picked));
   setEnv({});
   assert.match((await save(null, { choice: "api:openai", recipe: "gpt-6-luna", matcher: "gpt-6-luna" }) as { error: string }).error, /not available/);
+});
+
+/** What is saved after a change, the way the database gives it back. */
+const done = (out: any) => (assert.ok("prefs" in out, out.error), JSON.parse(JSON.stringify(out.prefs)));
+const errorOf = (out: any): string => (assert.ok("error" in out, "it was accepted"), out.error);
+const listed = (json: unknown, key = "api:openai") => (householdAi(json, []) as any).choices.find((c: any) => c.key === key).models;
+const ids = (json: unknown, key?: string) => listed(json, key).map((m: any) => m.id);
+
+test("an added model is on offer, can be saved for each job, and answers, all without a restart", async () => {
+  setEnv(API);
+  const before = { enabledSubs: { claude: false }, route: "api:openai", mode: "api", models: { "api:openai": { recipe: "gpt-6.2-sol", matcher: "gpt-6-luna" } } };
+  aiPrefs = done(addCustomApiModel(before, "api:openai", "maker/model:1", []));
+  assert.deepEqual(aiPrefs, { ...before, customModels: { "api:openai": ["maker/model:1"] } });
+  assert.deepEqual(await active(aiPrefs), ["api:openai", "gpt-6.2-sol", "gpt-6-luna"], "adding is not picking");
+  // For one batch, and then as the saved one.
+  assert.ok("recipes" in (await generateRecipes(1, { model: "maker/model:1" })));
+  aiPrefs = done(await save(aiPrefs, { choice: "api:openai", recipe: "maker/model:1", matcher: "maker/model:1" }));
+  assert.deepEqual((aiPrefs as any).customModels, { "api:openai": ["maker/model:1"] });
+  const ai = await aiForHousehold(aiPrefs);
+  assert.ok(ai.state === "ready");
+  for (const role of ["recipe", "matcher"] as const) {
+    assert.deepEqual(targetFor(ai, role), { target: { mode: "api", provider: "openai", model: "maker/model:1", effort: "default", custom: true } });
+  }
+  assert.ok("recipes" in (await generateRecipes(1)));
+  assert.deepEqual(sent, ["maker/model:1", "maker/model:1"]);
+  // One that nobody added is still nothing.
+  assert.match(errorOf(targetFor(ai, "recipe", { model: "maker/model:2" })), /not on the list for OpenAI/);
+  assert.match(errorOf(await save(aiPrefs, { choice: "api:openai", recipe: "maker/model:2", matcher: "gpt-6-luna" })), /not on the list/);
+});
+
+test("adding one that is there changes nothing, also on a full list, and the 51st is refused", () => {
+  const own = Array.from({ length: 45 }, (_, i) => `m${i}`);
+  setEnv({ ...API, AI_MODELS: own.join() });
+  let json: any = {};
+  for (const id of ["a", "b"]) json = done(addCustomApiModel(json, "api:openai", id, []));
+  assert.equal(ids(json).length, 50);
+  for (const id of ["a", "m0", "gpt-6-luna"]) assert.deepEqual(done(addCustomApiModel(json, "api:openai", id, [])), json, id);
+  assert.match(errorOf(addCustomApiModel(json, "api:openai", "c", [])), /list for OpenAI API is full: 50 models/);
+  // .env grows: its models come first, and what has no room left waits, and can still go.
+  setEnv({ ...API, AI_MODELS: [...own, "m45"].join() });
+  assert.deepEqual(ids(json).slice(-2), ["m45", "a"]);
+  assert.match(errorOf(addCustomApiModel(json, "api:openai", "b", [])), /is full/);
+  assert.deepEqual(done(removeCustomApiModel(json, "api:openai", "b", [])).customModels, { "api:openai": ["a"] });
+});
+
+test("added models that .env leaves no room for are still listed, and can be removed", () => {
+  setEnv(API);
+  let json: any = {};
+  for (const id of ["a", "b", "m0"]) json = done(addCustomApiModel(json, "api:openai", id, []));
+  const custom = () => (householdAi(json, []) as any).choices.find((c: any) => c.key === "api:openai").customModels;
+  assert.deepEqual(custom(), ["a", "b", "m0"].map((id) => ({ id, available: true })));
+  const own = ids({}).length;
+  setEnv({ ...API, OPENAI_MODELS: Array.from({ length: 50 - own }, (_, i) => `m${i}`).join() });
+  assert.equal(ids(json).length, 50);
+  assert.ok(listed(json).every((m: any) => m.source !== "settings"), "none of them can be picked");
+  assert.deepEqual(custom(), ["a", "b"].map((id) => ({ id, available: false })), "m0 is .env's now");
+  assert.match(errorOf(removeCustomApiModel(json, "api:openai", "m0", [])), /Only a model that was added here/);
+  json = done(removeCustomApiModel(json, "api:openai", "a", []));
+  assert.deepEqual(custom(), [{ id: "b", available: false }]);
+  json = done(removeCustomApiModel(json, "api:openai", "b", []));
+  assert.deepEqual(custom(), []);
+  assert.deepEqual(json.customModels, { "api:openai": ["m0"] });
+  assert.equal(ids(json).length, 50);
+});
+
+test("Pantry's own models and those from .env cannot be taken over or removed", () => {
+  setEnv(API);
+  const json = done(addCustomApiModel(null, "api:openai", "mine", []));
+  assert.equal(listed(json).at(-1).source, "settings");
+  setEnv({ ...API, OPENAI_MODELS: "mine,other" });
+  assert.deepEqual(listed(json).filter((m: any) => m.id === "mine").map((m: any) => m.source), ["env"]);
+  for (const id of ["mine", "other", "gpt-6-luna", "never-added", "", null, 5]) {
+    assert.match(errorOf(removeCustomApiModel(json, "api:openai", id, [])), /Only a model that was added here can be removed/, String(id));
+  }
+  // .env lets go of it, and it is the household's again.
+  setEnv(API);
+  assert.deepEqual(done(removeCustomApiModel(json, "api:openai", "mine", [])), { customModels: { "api:openai": [] } });
+});
+
+test("models are added to an API provider that is on offer, and to nothing else", async () => {
+  const subs = await checkSubscriptions();
+  const both = (json: unknown, key: unknown, words: RegExp) => {
+    assert.match(errorOf(addCustomApiModel(json, key, "mine", subs)), words, String(key));
+    assert.match(errorOf(removeCustomApiModel(json, key, "mine", subs)), words, String(key));
+  };
+  const NOT_HERE = /only be added to or removed from an API provider that is set up in \.env/;
+  const KEYS = { ...API, GEMINI_API_KEY: "k" };
+  setEnv({ ...KEYS, AI_API_PROVIDERS: "openai", AI_SUB_PROVIDER: "claude" });
+  const json = { enabledSubs: { claude: true }, customModels: { "subscription:claude": ["mine"], "api:gemini": ["mine"] } };
+  for (const key of ["subscription:claude", "subscription:codex", "subscription:agy", "api:gemini", "api:anthropic", "api:nope", "openai", "__proto__", "", null, undefined, 5, {}]) both(json, key, NOT_HERE);
+  assert.ok("prefs" in addCustomApiModel(json, "api:openai", "mine", subs));
+  assert.ok(!ids(json).includes("mine"), "what one provider has is not another one's");
+  const { choices } = householdAi(json, subs) as any;
+  assert.ok(!choices.find((c: any) => c.key === "subscription:claude").models.some((m: any) => m.id === "mine"), "whatever is stored, a CLI gets none");
+
+  for (const env of [KEYS, {}, { AI_MODE: "subscription", ...API, AI_API_PROVIDERS: "openai" }] as Record<string, string>[]) { // cannot be used, not set, or waiting for a CLI
+    setEnv(env);
+    both(null, "api:openai", NOT_HERE);
+  }
+  setEnv({ ...KEYS, AI_API_PROVIDERS: "openai,gemini" });
+  for (const id of ["", " mine", "my model", "-x", "a?b", "a%2Fb", "x".repeat(121), null, undefined, 5, ["mine"]]) {
+    assert.match(errorOf(addCustomApiModel(null, "api:openai", id, [])), /^That is not a model ID Pantry can use\. .*start with a dash\.$/, String(id));
+  }
+  assert.match(errorOf(addCustomApiModel(null, "api:gemini", "maker/model", [])), /For Gemini it is only letters/);
+  assert.ok("prefs" in addCustomApiModel(null, "api:openai", "maker/model", []));
+});
+
+test("a model that a job is saved with stays until another one is saved", async () => {
+  setEnv({ ...API, GEMINI_API_KEY: "k", AI_API_PROVIDERS: "openai,gemini" });
+  let json = done(addCustomApiModel(null, "api:openai", "mine", []));
+  json = done(addCustomApiModel(json, "api:openai", "spare", []));
+  const pick = async (recipe: string, matcher: string, choice = "api:openai") => done(await save(json, { choice, recipe, matcher }));
+  for (const [recipe, matcher, jobs] of [["mine", "gpt-6-luna", "Recipe"], ["gpt-6-luna", "mine", "Matcher"], ["mine", "mine", "Recipe and Matcher"]]) {
+    json = await pick(recipe, matcher);
+    assert.ok(errorOf(removeCustomApiModel(json, "api:openai", "mine", [])).startsWith(`mine is the saved ${jobs} model for OpenAI API. Pick and save another one there first`));
+  }
+  // Another provider in use makes no difference: switching back would bring up a model that is gone.
+  json = await pick("gemini-3.8-flash", "gemini-3.8-flash", "api:gemini");
+  assert.match(errorOf(removeCustomApiModel(json, "api:openai", "mine", [])), /saved Recipe and Matcher/);
+
+  json = await pick("spare", "gpt-6-luna");
+  const after = done(removeCustomApiModel(json, "api:openai", "mine", []));
+  assert.deepEqual(after, { ...json, customModels: { "api:openai": ["spare"] } });
+  aiPrefs = after;
+  assert.match(errorOf(await generateRecipes(1, { choice: "api:openai", model: "mine" })), /not on the list for OpenAI/);
+  nothingSent();
+});
+
+test("stored models that are damaged are passed over, and the rest counts", () => {
+  setEnv({ ...API, GEMINI_API_KEY: "k", AI_API_PROVIDERS: "openai,gemini" });
+  for (const customModels of [null, 5, "x", [], { "api:openai": 5 }, { "api:openai": "mine" }, { "api:openai": [5] }]) assert.equal(ids({ customModels }).length, 3, JSON.stringify(customModels));
+  const json = { mode: "api", customModels: { "api:openai": 5, "api:gemini": ["a/b", "ok", "ok", "..", " x", "gemini-3.8-flash", "fine"] } };
+  assert.deepEqual(ids(json, "api:gemini"), ["gemini-3.5-flash-lite", "gemini-3.8-flash", "ok", "fine"]);
+  assert.equal(readAiPrefs(json).mode, "api");
+  assert.deepEqual(done(addCustomApiModel(json, "api:gemini", "new", [])).customModels["api:gemini"], ["ok", "gemini-3.8-flash", "fine", "new"]);
 });
 
 test("recipes: the model asked for, then the saved one, then .env", async () => {

@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { checkSubscriptions, providerLabel } from "@/lib/ai";
-import { changeAiPrefs, changeSubscription, updateAiPrefs } from "@/lib/ai-prefs";
+import { addCustomApiModel, changeAiPrefs, changeSubscription, removeCustomApiModel, updateAiPrefs } from "@/lib/ai-prefs";
 import { requireSession } from "@/lib/auth";
 import { withHouseholdScope } from "@/lib/tenant";
 import { isDue } from "@/lib/cadence";
@@ -455,6 +455,26 @@ export async function saveAiPrefsAction(_prev: AiPrefsResult | null, formData: F
   if ("error" in out) return { ok: false, message: out.error };
   aiPrefsChanged();
   return { ok: true, message: "Saved. New recipes and matches use this." };
+}
+
+/** Puts a model on this household's list for an API provider. No CLI has a say in that, so none is looked at. */
+export async function addApiModelAction(_prev: AiPrefsResult | null, formData: FormData): Promise<AiPrefsResult> {
+  const { householdId } = await requireSession();
+  const model = formData.get("model");
+  const out = await updateAiPrefs(householdId, (saved) => addCustomApiModel(saved, formData.get("choice"), model, []));
+  if ("error" in out) return { ok: false, message: out.error };
+  aiPrefsChanged();
+  return { ok: true, message: `${model} is on the list. To use it, pick it above and save.` };
+}
+
+/** Takes off a model that was added that way. */
+export async function removeApiModelAction(_prev: AiPrefsResult | null, formData: FormData): Promise<AiPrefsResult> {
+  const { householdId } = await requireSession();
+  const model = formData.get("model");
+  const out = await updateAiPrefs(householdId, (saved) => removeCustomApiModel(saved, formData.get("choice"), model, []));
+  if ("error" in out) return { ok: false, message: out.error };
+  aiPrefsChanged();
+  return { ok: true, message: `${model} is off the list.` };
 }
 
 /** Turns one subscription CLI on or off for this household. */

@@ -21,7 +21,7 @@ const { checkSubscriptions } = await import("./ai.ts");
 const { aiForHousehold, changeSubscription, householdAi, targetFor } = await import("./ai-prefs.ts");
 const { findMatchesForItem, summaryLine } = await import("./find-matches.ts");
 const { generateRecipes } = await import("./recipes.ts");
-const { generateRecipesAction, refreshSubscriptionsAction, saveAiPrefsAction, setSubscriptionAction } = await import("../app/actions.ts");
+const { addApiModelAction, generateRecipesAction, refreshSubscriptionsAction, removeApiModelAction, saveAiPrefsAction, setSubscriptionAction } = await import("../app/actions.ts");
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const RECIPE = {
@@ -642,6 +642,7 @@ test("no action does anything without a session", async () => {
   const actions = [
     () => toggle("claude", true), () => refreshSubscriptionsAction(), () => generateRecipesAction(null, form({})),
     () => saveAiPrefsAction(null, form({ choice: "subscription:claude", recipe: "opus", matcher: "opus" })),
+    () => addApiModelAction(null, form({ choice: "api:openai", model: "mine" })), () => removeApiModelAction(null, form({ choice: "api:openai", model: "mine" })),
   ];
   for (const act of actions) await assert.rejects(act(), /redirected to \/login/);
   assert.deepEqual(WHO.map((who) => clis[who].log().length + clis[who].probes().length), [0, 0, 0]);
@@ -688,6 +689,41 @@ test("changes made at the same moment are all kept", async () => {
       "api:anthropic": { recipe: "claude-opus-5-6", recipeEffort: "max", matcher: "claude-haiku-4-5" },
     },
   });
+});
+
+test("API models are added and removed for the household of the session, and no CLI is started or given one", async () => {
+  setEnv({ ...API, AI_SUB_PROVIDERS: "claude" });
+  const both = (o: Record<string, string>) => [addApiModelAction(null, form(o)), removeApiModelAction(null, form(o))];
+  for (const choice of ["subscription:claude", "api:gemini", ""]) {
+    for (const out of await Promise.all(both({ choice, model: "mine" }))) assert.deepEqual([out.ok, /API provider that is set up/.test(out.message)], [false, true]);
+  }
+  assert.match((await addApiModelAction(null, form({ choice: "api:openai" }))).message, /not a model ID/);
+  assert.deepEqual([prefs(), g.revalidated], [null, []]);
+
+  const added = await addApiModelAction(null, form({ choice: "api:openai", model: "mine", householdId: String(OTHER) }));
+  assert.deepEqual(added, { ok: true, message: "mine is on the list. To use it, pick it above and save." });
+  assert.deepEqual([prefs(), rows.get(OTHER)!.aiPrefs, g.revalidated], [{ customModels: { "api:openai": ["mine"] } }, null, ["/settings", "/recipes"]]);
+  assert.deepEqual(WHO.map((who) => clis[who].log().length + clis[who].probes().length), [0, 0, 0]);
+
+  assert.equal((await generateRecipesAction(null, form({ choice: "api:openai", model: "mine" }))).ok, true);
+  assert.equal((await generateRecipesAction(null, form({ choice: "subscription:claude", model: "mine" }))).ok, false);
+  assert.deepEqual([sent.map((b) => [b.model, "reasoning_effort" in b]), asked()], [[["mine", false]], []]);
+  assert.deepEqual(await removeApiModelAction(null, form({ choice: "api:openai", model: "mine" })), { ok: true, message: "mine is off the list." });
+  assert.equal((await generateRecipesAction(null, form({ choice: "api:openai", model: "mine" }))).ok, false);
+  assert.equal(sent.length, 1);
+});
+
+test("models added at the same moment are all kept, and one being saved is not removed under it", async () => {
+  setEnv(API);
+  await checkSubscriptions();
+  const add = (model: string) => addApiModelAction(null, form({ choice: "api:openai", model }));
+  assert.ok((await Promise.all(["a", "b", "c", "a"].map(add))).every((r) => r.ok));
+  assert.deepEqual(prefs().customModels["api:openai"].toSorted(), ["a", "b", "c"]);
+  const [saved, removed] = await Promise.all([
+    saveAiPrefsAction(null, form({ choice: "api:openai", recipe: "a", matcher: "gpt-6-luna" })), removeApiModelAction(null, form({ choice: "api:openai", model: "a" })),
+  ]);
+  assert.notEqual(saved.ok, removed.ok, "whichever came first");
+  assert.equal(prefs().customModels["api:openai"].includes("a"), saved.ok);
 });
 
 // ---------------------------------------------------------------------------

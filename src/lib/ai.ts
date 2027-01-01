@@ -23,8 +23,8 @@ export type AiModel = {
   efforts: string[];
   /** One of `efforts`, or blank when there are none. */
   defaultEffort: string;
-  /** Pantry's own list, .env, or the program's own answer. */
-  source: "built-in" | "env" | "live";
+  /** Pantry's own list, .env, the program's own answer, or added by the household in Stores & settings. */
+  source: "built-in" | "env" | "live" | "settings";
 };
 /** One way to reach AI, with the models on offer there. */
 export type AiChoice = {
@@ -34,13 +34,20 @@ export type AiChoice = {
   provider: AiProvider;
   label: string;
   models: AiModel[];
+  /** Every model the household added here that is its own to remove. `available`: whether `models` had room for it. */
+  customModels?: { id: string; available: boolean }[];
   recipeModel: string;
   recipeEffort: string;
   matcherModel: string;
   matcherEffort: string;
 };
 /** Who answers one request. Settled before it starts, and never swapped for another one on an error. */
-export type AiTarget = Readonly<Pick<AiChoice, "mode" | "provider"> & { model: string; effort: string }>;
+export type AiTarget = Readonly<Pick<AiChoice, "mode" | "provider"> & {
+  model: string;
+  effort: string;
+  /** Set for a model the household added itself, which .env knows nothing about. */
+  custom?: true;
+}>;
 
 type AiNotReady = { state: "disabled" } | { state: "invalid"; error: string };
 /** What .env sets up. Ready: its default choice, and every one it names, itself included. */
@@ -106,7 +113,7 @@ const ALIASES: Record<string, AiProvider> = {
 };
 const OUTPUT_MODES: OutputMode[] = ["auto", "json_schema", "json_object", "prompt"];
 const KEY_SETTINGS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "AI_API_KEY"];
-const MAX_MODELS = 50;
+export const MAX_MODELS = 50;
 const MAX_NAME = 120;
 
 const setting = (name: string) => process.env[name]?.trim() ?? "";
@@ -119,13 +126,17 @@ const invalid = (error: string): never => {
   throw new SettingsError(error);
 };
 
-/** How hard a model can be told to think. One that Pantry does not know takes no more than .env says it does: nothing is guessed. */
-function effortsOf(provider: AiProvider, model: string): string[] {
+/**
+ * How hard a model can be told to think. One that Pantry does not know takes no more
+ * than .env says it does: nothing is guessed. `unsaid`: what it has when .env says nothing.
+ */
+function effortsOf(provider: AiProvider, model: string, unsaid = [DEFAULT]): string[] {
   if (provider === "agy") return []; // each effort is a model of its own there, such as "Gemini Helium (High)"
   const { models, prefix } = infoOf(provider);
   if (Object.hasOwn(models, model)) return models[model];
   const name = [`${prefix}_CUSTOM_EFFORTS`, "AI_CUSTOM_EFFORTS"].find(setting);
-  const custom = name ? listOf(setting(name).toLowerCase()) : [];
+  if (!name) return unsaid;
+  const custom = listOf(setting(name).toLowerCase());
   if (custom.some((e) => !EFFORTS.includes(e))) invalid(`${name} in .env must be a list of efforts, separated by commas: ${EFFORTS.join(", ")}.`);
   return [...new Set([DEFAULT, ...custom])];
 }
@@ -192,6 +203,45 @@ function readModels(provider: AiProvider, info: ProviderInfo, shared: Shared, pi
   });
   const startsOn = (id: string) => models.find((m) => m.id === id)?.defaultEffort ?? "";
   return { models, recipeModel, recipeEffort: startsOn(recipeModel), matcherModel, matcherEffort: startsOn(matcherModel) };
+}
+
+/**
+ * Whether a name typed into the app cannot be a model of this API provider. Slashes
+ * and colons are fine ("maker/model" at OpenRouter, "model:tag" in Ollama), except for
+ * Gemini, where the name is one part of the address. Nothing a URL reads as more than
+ * text gets through for any of them.
+ */
+export function badApiModelName(provider: string, m: unknown): boolean {
+  if (typeof m !== "string" || !m || m.length > MAX_NAME || /[\s\p{Cc}?#%]|^-|\.\./u.test(m)) return true;
+  return provider === "gemini" && (m === "." || !/^[A-Za-z0-9._-]+$/.test(m));
+}
+
+/**
+ * The choice with the models a household added itself after Pantry's own and those
+ * from .env, as far as there is room. Never for a subscription: what a CLI takes is
+ * not up to a form.
+ */
+export function appendCustomApiModels(choice: AiChoice, uiModels: string[]): AiChoice {
+  const { mode, provider, models } = choice;
+  if (mode !== "api") return choice;
+  const efforts = (id: string) => {
+    try {
+      // A server of your own can ignore an effort or take it. The others refuse one they do not know.
+      return effortsOf(provider, id, provider === "openai-compatible" ? TO_XHIGH : undefined);
+    } catch (err) {
+      // A bad ..._CUSTOM_EFFORTS, which .env by itself may have no model for. Nothing is sent then.
+      if (err instanceof SettingsError) return [DEFAULT];
+      throw err;
+    }
+  };
+  const added = [...new Set(uiModels)]
+    .filter((id) => !badApiModelName(provider, id) && !models.some((m) => m.id === id))
+    .slice(0, Math.max(0, MAX_MODELS - models.length))
+    .map((id): AiModel => {
+      const levels = efforts(id);
+      return { id, label: id, efforts: levels, defaultEffort: levels[0] ?? "", source: "settings" };
+    });
+  return added.length ? { ...choice, models: [...models, ...added] } : choice;
 }
 
 /** An effort for one provider has to suit one of its models. The one for all of them counts wherever it is known. */
@@ -772,7 +822,9 @@ export async function generateStructuredJson<T>(opts: {
   const model = target?.model ?? chosen?.choice[`${opts.role}Model`] ?? "";
   const asked = target ? target.effort : chosen?.choice[`${opts.role}Effort`];
   // agy is held to its own list, and it does that itself just before the question.
-  const offered = chosen?.choice.provider === "agy" ? { efforts: [] } : chosen?.choice.models.find((m) => m.id === model);
+  // A model the household added is held to the same rules as when it was offered.
+  const choice = chosen && target?.custom ? appendCustomApiModels(chosen.choice, [model]) : chosen?.choice;
+  const offered = choice?.provider === "agy" ? { efforts: [] } : choice?.models.find((m) => m.id === model);
   if (!chosen || !offered || !(offered.efforts.length ? offered.efforts.some((e) => e === asked) : asked === "")) {
     throw new Error("The AI model or effort asked for is not set up here. Pick another one in Stores & settings.");
   }
