@@ -196,7 +196,7 @@
           </ul>
           <figure class="shot">
             <img src="./images/ui-strip.jpg" width="1280" height="720" loading="lazy" alt="Three Pantry phone screens. First, a grocery list grouped by aisle with need and stocked toggles and live prices. Second, a smart cart plan splitting the list between Aldi and Target with fees itemized. Third, a dinner recipe suggestion with ingredients and nutrition.">
-            <figcaption>Pantry's mobile interface (dark and light themes). <a href="./images/ui-strip.jpg">Open full size</a></figcaption>
+            <figcaption>Pantry's mobile interface. <a href="./images/ui-strip.jpg">Open full size</a></figcaption>
           </figure>
         </article>
 
@@ -230,6 +230,7 @@
       <p class="kicker">NO PANTRY FEE · BRING ANY AI (OR NONE)</p>
       <h2 class="title" id="pricing-title">$0 CORE. BRING ANY AI PROVIDER.</h2>
       <p class="intro">Your grocery list, inventory, price scouting, exact-ID cross-store linking, smart cart planner, and parallel cart fills need <strong>no AI at all ($0)</strong>. AI is optional and powers only two features: <strong>dinner recipes</strong> and <strong>store-brand close-match search</strong>. Plug in your own Anthropic, OpenAI, Google Gemini or OpenRouter key, a free local model via Ollama or LM Studio, or a subscription you already have through the <code>agy</code>, <code>claude</code> or <code>codex</code> CLI. Keep several connected and switch between them in the app.</p>
+      <p class="intro"><strong>One Settings menu holds all of it.</strong> The Antigravity, Claude and Codex CLIs each show whether they are connected and have an on/off switch, off by default. Anthropic, OpenAI, Gemini and any OpenAI-compatible or local server are always listed too, greyed with the reason when one is not set or is left out in <code>.env</code>. Recipes and matching each get their own model and effort level.</p>
 
       <div class="pricing-grid">
         <div>
@@ -244,10 +245,14 @@
               <tr role="row"><th role="rowheader" scope="row">Google Gemini</th><td role="cell" class="unit">gemini-3.5-flash-lite</td><td role="cell" class="cost">Direct API rates</td></tr>
               <tr role="row"><th role="rowheader" scope="row">OpenAI</th><td role="cell" class="unit">gpt-6-luna</td><td role="cell" class="cost">Direct API rates</td></tr>
               <tr role="row"><th role="rowheader" scope="row">Anthropic</th><td role="cell" class="unit">claude-sonnet-4-6 / haiku-4-5</td><td role="cell" class="cost">Direct API rates</td></tr>
-              <tr role="row"><th role="rowheader" scope="row">agy / claude / codex CLI</th><td role="cell" class="unit">Helium / sonnet / gpt-6-astra</td><td role="cell" class="cost">Your plan</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Antigravity / Claude / Codex CLI</th><td role="cell" class="unit">Helium / sonnet / gpt-6-astra</td><td role="cell" class="cost">Your plan</td></tr>
             </tbody>
           </table>
-          <p class="footnote">Zero vendor AI SDKs. Pick the provider, model and effort level for each job in the app, and add your own models with <code>AI_MODELS</code> in <code>.env</code>. Subscription CLIs are off until you turn them on in Stores &amp; settings, need Pantry on local Node, not Docker, and are not tracked by Pantry.</p>
+          <p class="footnote">Zero vendor AI SDKs. Add your own models with <code>AI_MODELS</code> in <code>.env</code>. Subscription CLIs need Pantry on local Node, not Docker. That runs natively on <strong>Windows (no WSL required), macOS, and Linux</strong>. Pantry does not track how much of a subscription is used.</p>
+          <figure class="shot">
+            <img src="./images/settings-ui.png" width="1456" height="2150" loading="lazy" alt="The AI provider card in Pantry's settings. The Antigravity, Claude and Codex CLIs are all connected, and only Claude is switched on. Below them, Anthropic API is configured, OpenAI API is excluded by a setting, and Gemini API and OpenAI-compatible / local server are not set, each with a hint. Claude CLI is the active provider, with a model and an effort level for recipes and for matching.">
+            <figcaption>The AI provider card in Stores &amp; settings. <a href="./images/settings-ui.png">Open full size</a></figcaption>
+          </figure>
         </div>
         <aside class="cap" aria-labelledby="cap-title">
           <h3 id="cap-title">Where AI runs (and where it does not)</h3>
@@ -264,7 +269,7 @@
       <div class="quick-head">
         <p class="kicker">SELF-HOSTED QUICKSTART</p>
         <h2 class="title" id="quickstart-title">DOCKER COMPOSE OR NODE 24. YOUR HARDWARE.</h2>
-        <p class="intro">Clone the <a href="https://github.com/SarrisBuilt/pantry" target="_blank" rel="noopener noreferrer">GitHub repo</a>, set your secrets, and connect your own Instacart session. Adding an AI provider (an API key, local Ollama, or a subscription CLI) is completely optional.</p>
+        <p class="intro">Clone the <a href="https://github.com/SarrisBuilt/pantry" target="_blank" rel="noopener noreferrer">GitHub repo</a>, set your secrets, and connect your own Instacart session. Adding an AI provider (an API key, local Ollama, or a subscription CLI) is completely optional. The Node setup runs natively on <strong>Windows (no WSL required), macOS, and Linux</strong>.</p>
       </div>
 
       <div class="terminal">
@@ -275,7 +280,7 @@
         </div>
 
         <div class="panel" role="tabpanel" id="panel-docker" aria-labelledby="tab-docker">
-          <p class="panel-label">Docker is the recommended setup. It brings its own PostgreSQL 16 and runs the migrations for you.</p>
+          <p class="panel-label">Docker is the recommended setup. It brings its own PostgreSQL 16 and runs the migrations for you. To use a subscription CLI, take the Node setup instead.</p>
           <div class="code">
             <div class="code-bar"><span>1. Clone and create .env</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> Docker clone commands</span></button></div>
 <pre tabindex="0"><code>git clone https://github.com/SarrisBuilt/pantry.git
@@ -309,7 +314,7 @@ docker compose exec app npm run instacart:retailers</code></pre>
         </div>
 
         <div class="panel" role="tabpanel" id="panel-node" aria-labelledby="tab-node" hidden>
-          <p class="panel-label">Running directly with Node needs Node 24+, PostgreSQL 16+, and Playwright Chromium.</p>
+          <p class="panel-label">Runs natively on Windows (no WSL required), macOS, and Linux, subscription CLIs included. Needs Node 24+, PostgreSQL 16+, and Playwright Chromium. In the Windows Command Prompt, type <code>copy</code> instead of <code>cp</code>.</p>
           <div class="code">
             <div class="code-bar"><span>1. Clone and install</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> Node install commands</span></button></div>
 <pre tabindex="0"><code>git clone https://github.com/SarrisBuilt/pantry.git

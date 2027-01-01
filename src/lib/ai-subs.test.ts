@@ -488,6 +488,33 @@ test("turned off while only .env named it, it stays the one to wait for, also on
   assert.deepEqual([asked(), sent.length], [[], 2]);
 });
 
+test("a form from before, or one made up, cannot bring in a provider that is not on offer", async () => {
+  const GPT = { recipe: "gpt-6-luna", matcher: "gpt-6-luna" }, CLAUDE = { recipe: "opus", matcher: "opus" };
+  const SUB = { AI_SUB_PROVIDER: "codex" }, KEY = { OPENAI_API_KEY: "test-key-openai" };
+  const before = { route: "subscription:codex", mode: "subscription" };
+  const cases: [string, Record<string, string>, unknown, Record<string, string>][] = [
+    ["turned off", SUB, before, { choice: "subscription:claude", ...CLAUDE }],
+    ["not connected", SUB, { ...before, enabledSubs: { claude: true } }, { choice: "subscription:claude", ...CLAUDE }],
+    ["not set", SUB, before, { choice: "api:openai", ...GPT }],
+    ["left out by AI_PROVIDER", { ...KEY, AI_PROVIDER: "codex" }, before, { choice: "api:openai", ...GPT }],
+    ["left out by AI_API_PROVIDERS", { ...API, ...SUB, AI_API_PROVIDERS: "anthropic" }, before, { choice: "api:openai", ...GPT }],
+    ["left out by AI_MODE", { ...KEY, ...SUB, AI_MODE: "subscription" }, before, { choice: "api:openai", ...GPT }],
+    ["nothing at all", {}, null, { choice: "api:openai", ...GPT }],
+    ["the line that only says to pick one", SUB, before, { choice: "", ...GPT }],
+    ["unknown", SUB, before, { choice: "api:somebody", ...GPT }],
+  ];
+  for (const [what, env, saved, fields] of cases) {
+    clis.claude.play(what === "not connected" ? { auth: { loggedIn: false } } : undefined);
+    await checkSubscriptions(["claude"], true);
+    setEnv(env);
+    rows.get(HOME)!.aiPrefs = saved;
+    assert.deepEqual(await saveAiPrefsAction(null, form(fields)), { ok: false, message: "That AI provider is not available any more. Reload the page and try again." }, what);
+    assert.deepEqual(prefs(), saved, `${what}: nothing is saved`);
+    if (fields.choice) assert.equal((await generateRecipesAction(null, form({ choice: fields.choice }))).ok, false, what);
+  }
+  assert.deepEqual([asked(), sent], [[], []], "and nobody else is asked");
+});
+
 test("turning off one that is not in use does not change which one is", async () => {
   setEnv({ ...API, AI_SUB_PROVIDERS: "claude,codex" });
   await toggle("codex", false);

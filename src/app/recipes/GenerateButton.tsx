@@ -27,7 +27,7 @@ export function GenerateButton({ ai }: { ai: (AiChoice & { choices: AiChoice[] }
               <label className="field w-full sm:w-52">
                 Provider
                 <select name="choice" value={choice.key} onChange={(e) => setPicked(e.target.value)} disabled={pending} className="field-input">
-                  <ProviderOptions choices={ai.choices} />
+                  <ProviderOptions options={ai.choices} />
                 </select>
               </label>
             ) : (

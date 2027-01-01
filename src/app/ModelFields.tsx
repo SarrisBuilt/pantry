@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import type { AiChoice, AiRole } from "@/lib/ai";
+import type { ProviderOption } from "@/lib/ai-prefs";
 
 const EFFORT_LABELS: Record<string, string> = {
   default: "Provider default", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra",
@@ -52,10 +53,14 @@ export function ModelFields({ choice, role, names, label, disabled }: {
 /** So that the fields start over when what is saved for them changes. */
 export const fieldsKey = (c: AiChoice, role: AiRole) => [c.key, c[`${role}Model`], c[`${role}Effort`]].join(" ");
 
-/** The options of a provider list, by how each one is paid for. */
-export function ProviderOptions({ choices }: { choices: AiChoice[] }) {
+/** The options of a provider list, by how each one is paid for. One with a `reason` is there to see, not to pick. */
+export function ProviderOptions({ options }: { options: ProviderOption[] }) {
   return ([["subscription", "Subscription"], ["api", "API key or own server"]] as const).map(([mode, label]) => {
-    const of = choices.filter((c) => c.mode === mode);
-    return of.length > 0 && <optgroup key={mode} label={label}>{of.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</optgroup>;
+    const of = options.filter((o) => o.mode === mode);
+    return of.length > 0 && (
+      <optgroup key={mode} label={label}>
+        {of.map((o) => <option key={o.key} value={o.key} disabled={!!o.reason}>{o.reason ? `${o.label} (${o.reason})` : o.label}</option>)}
+      </optgroup>
+    );
   });
 }

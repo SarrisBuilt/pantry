@@ -138,7 +138,7 @@ Pantry talks directly to whichever provider you choose: over HTTP with Node 24's
 - **Defaults in `.env`:** `AI_MODEL` (both jobs), `AI_RECIPE_MODEL`, or `AI_MATCHER_MODEL`, and `AI_EFFORT` (or one provider's own, such as `CLAUDE_EFFORT`). What is picked in the app wins while it is still on the list.
 - For `AI_BASE_URL`, include the API prefix (usually `/v1`, e.g. `http://127.0.0.1:11434/v1` for local Ollama or `https://openrouter.ai/api/v1` for OpenRouter) and leave off `/chat/completions`. With Docker, use `http://host.docker.internal:11434/v1` for a server on the same machine (see [Local models with Docker](#local-models-with-docker)).
 - `AI_OUTPUT_MODE` (for `AI_BASE_URL` only) defaults to `auto` (`json_schema` first, falling back once to `json_object` if unsupported); you can also set `json_schema`, `json_object`, or `prompt`. Use `prompt` if your server refuses both formats.
-- **Stores & settings** shows whether each subscription CLI is connected. API providers are read from `.env` and their connection is not tested.
+- **Stores & settings** always lists all seven providers. One that cannot be used is greyed, with the reason: a CLI that is not connected or turned off, and an API provider that is not set in `.env`, or is set but left out by `AI_PROVIDER`, `AI_API_PROVIDERS` or `AI_MODE`. The connection of an API provider is not tested, and a key is never shown.
 - After editing `.env`, restart the app (local Node) or recreate its container (Docker); a plain `docker compose restart` keeps the old settings:
 
   ```bash
@@ -192,6 +192,7 @@ AI_MODE=subscription
 **Stores & settings** then has all of them under **Active provider**, each with its own saved models and efforts, and **Recipes** can use another one for a single batch. No restart is needed to switch.
 
 - **Where a household starts:** `AI_MODE` picks the kind (`subscription` when blank and a CLI is named). Of each kind it is the first one listed, unless `AI_PROVIDER` or `AI_SUB_PROVIDER` names one. With `AI_MODE=subscription`, a CLI turned on in the app counts as well as one named here. With neither, AI stays off, also when there is an API key.
+- **`AI_MODE=subscription` and keys:** an API provider is then offered next to the CLIs only when `AI_PROVIDER` or `AI_API_PROVIDERS` names it. A key that just happens to be set is not used.
 - **Shared model settings:** `AI_MODEL` and the like are about the default API provider; `AI_SUB_MODEL`, `AI_SUB_RECIPE_MODEL`, `AI_SUB_MATCHER_MODEL`, and `AI_SUB_MODELS` about the default CLI next to it. When `.env` names no CLI, they are about the one a household turned on and uses, and without an API provider so are `AI_MODEL` and the like. A model of another maker is passed over there.
 - **Only one key, as before:** with a single key set, or `AI_PROVIDER` naming one, `AI_API_PROVIDERS` can stay blank. With more than one key and neither of the two, Pantry asks you to choose, since guessing could bill the wrong account.
 
@@ -299,7 +300,7 @@ Real environment variables always override `.env`.
 | `ANTHROPIC_EFFORT`, `OPENAI_EFFORT`, `GEMINI_EFFORT`, `COMPATIBLE_EFFORT`, `CLAUDE_EFFORT`, `CODEX_EFFORT` | *(empty)* | The same for one provider. |
 | `AI_CUSTOM_EFFORTS` | *(empty)* | The efforts that models you added take, comma separated. Blank: none are offered for them. Also per provider, such as `COMPATIBLE_CUSTOM_EFFORTS`. |
 | `AI_SUB_PROVIDER`, `AI_SUB_PROVIDERS` | *(empty)* | One or several subscription CLIs (`agy`, `claude`, `codex`) that are on without anybody turning them on in the app. |
-| `AI_MODE` | `subscription` | With both kinds set up, the one a household starts with: `api` or `subscription`. |
+| `AI_MODE` | `subscription` | With both kinds set up, the one a household starts with: `api` or `subscription`. Set to `subscription`, an API key counts only when `AI_PROVIDER` or `AI_API_PROVIDERS` names its provider. |
 | `AI_SUB_MODEL`, `AI_SUB_RECIPE_MODEL`, `AI_SUB_MATCHER_MODEL`, `AI_SUB_MODELS` | *(CLI default)* | The model settings of the default subscription CLI. |
 | `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | Program name or full path of each CLI, or full path of its Node script. |
 | `AGY_QUOTA_RESERVE`, `AGY_REQUIRE_TIER` | `0.03`, *(empty)* | `agy` only: share of the quota to leave unused (`0` uses it all), and a plan name to insist on. |

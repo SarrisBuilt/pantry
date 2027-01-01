@@ -2,8 +2,8 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import {
-  checkSubscriptions, CLI_NAMES, findModel, getEnvAi, providerLabel,
-  type AiChoice, type AiProvider, type AiRole, type AiStatus, type AiTarget, type Subscription,
+  checkSubscriptions, CLI_NAMES, findModel, getApiSettings, getEnvAi, providerLabel,
+  type AiChoice, type AiMode, type AiRole, type AiStatus, type AiTarget, type Subscription,
 } from "@/lib/ai";
 import type { CliProvider } from "@/lib/cli-providers";
 import { withHouseholdScope } from "@/lib/tenant";
@@ -88,8 +88,8 @@ function whyGone(route: string | undefined, prefs: AiPrefs, on: CliProvider[], s
   }
   const cli = CLI_NAMES.find((p) => routeOf(p) === route);
   if (!cli) {
-    const known = (["anthropic", "openai", "gemini", "openai-compatible"] satisfies AiProvider[]).find((p) => `api:${p}` === route);
-    return `This household's AI is set to ${known ? `${providerLabel(known)} (API)` : "a provider Pantry does not know"}, which is no longer configured in .env.`;
+    const api = getApiSettings().find((a) => a.key === route);
+    return `This household's AI is set to ${api?.label ?? "a provider Pantry does not know"}, which is ${api?.isSet ? "left out by the settings in .env" : "no longer configured in .env"}.`;
   }
   const set = `This household's AI is set to ${providerLabel(cli)}, which is`;
   if (on.includes(cli)) return `${set} not connected. ${subs.find((s) => s.provider === cli)?.note ?? ""}`.trim();
@@ -138,6 +138,43 @@ export function householdAi(json: unknown, subs: Subscription[]): HouseholdAi {
 /** The same, after checking the subscriptions this household has on. Not for inside a transaction: it can start programs. */
 export async function aiForHousehold(json: unknown): Promise<HouseholdAi> {
   return householdAi(json, getEnvAi().state === "invalid" ? [] : await checkSubscriptions(enabledSubs(json)));
+}
+
+/** An API provider as Stores & settings lists it. `note`: what to do about one that is not configured. */
+export type ApiRow = { key: string; label: string; status: "configured" | "excluded" | "invalid" | "unset"; note: string };
+/** One line of a provider list. `reason`: why it cannot be picked. */
+export type ProviderOption = { key: string; mode: AiMode; label: string; reason?: string };
+
+const API_REASONS = { configured: undefined, excluded: "excluded by .env", invalid: "needs a fix in .env", unset: "not set in .env" };
+
+/**
+ * Every provider there is, also the ones this household cannot use now. What can
+ * be picked is what householdAi offers, and nothing else. `subs`: all of them.
+ */
+export function allProviders(json: unknown, subs: Subscription[]): { apis: ApiRow[]; options: ProviderOption[] } {
+  const ai = householdAi(json, subs);
+  const offered = new Set("choices" in ai ? ai.choices.map((c) => c.key) : []);
+  const on = enabledSubs(json);
+  const broken = getEnvAi().state === "invalid";
+  const named = envKeys();
+  const apis = getApiSettings().map(({ key, label, isSet, hint }): ApiRow => {
+    if (offered.has(key)) return { key, label, status: "configured", note: "" };
+    if (!isSet) return { key, label, status: "unset", note: hint };
+    if (broken) return { key, label, status: "invalid", note: "Not used until the problem above is fixed in .env." };
+    // Named there, and still not offered: AI_MODE asks for a subscription and none is on.
+    return { key, label, status: "excluded", note: named.includes(key) ? "AI_MODE in .env is subscription. Turn on a subscription CLI first." : hint };
+  });
+  const whyNot = ({ provider, connected }: Subscription) => (!connected ? "not connected" : on.includes(provider) ? "needs a fix in .env" : "off");
+  return {
+    apis,
+    options: [
+      ...subs.map((s): ProviderOption => {
+        const key = routeOf(s.provider);
+        return { key, mode: "subscription", label: s.label, reason: offered.has(key) ? undefined : whyNot(s) };
+      }),
+      ...apis.map(({ key, label, status }): ProviderOption => ({ key, mode: "api", label, reason: API_REASONS[status] })),
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------

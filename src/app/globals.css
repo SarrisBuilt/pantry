@@ -139,6 +139,9 @@
     background: var(--bg-1);
     color: var(--text-1);
   }
+  option:disabled {
+    color: var(--text-3);
+  }
   ::placeholder {
     color: var(--text-3);
     opacity: 1;

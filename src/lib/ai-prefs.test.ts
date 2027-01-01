@@ -75,7 +75,7 @@ test("stored preferences that are missing or malformed count as never picked", a
 test("a saved mode and saved models win over .env while they are on offer", async () => {
   const prefs = { mode: "api", models: { "api:openai": { recipe: "gpt-6.2-sol", matcher: "gpt-6.1-terra" }, "subscription:claude": { recipe: "opus" } } };
   assert.deepEqual(await active(prefs), ["api:openai", "gpt-6.2-sol", "gpt-6.1-terra"]);
-  setEnv({ ...BOTH, AI_MODE: "subscription", AI_RECIPE_MODEL: "env-r" });
+  setEnv({ ...BOTH, AI_API_PROVIDERS: "openai", AI_MODE: "subscription", AI_RECIPE_MODEL: "env-r" });
   assert.deepEqual(await active(prefs), ["api:openai", "gpt-6.2-sol", "gpt-6.1-terra"]);
   const { choices } = (await aiForHousehold(prefs)) as any;
   assert.deepEqual(choices.map((c: any) => [c.key, c.recipeModel, c.matcherModel]), [["subscription:claude", "opus", "sonnet"], ["api:openai", "gpt-6.2-sol", "gpt-6.1-terra"]]);
@@ -132,11 +132,23 @@ test("saving under the only mode there is binds the household to it", async () =
     setEnv(later);
     const s = await aiForHousehold(aiPrefs);
     assert.ok(s.state === "unavailable");
-    assert.match(s.error, mode === "api" ? /set to OpenAI \(API\), which is no longer configured in \.env/ : /set to Claude CLI, which is no longer configured in \.env/);
+    assert.match(s.error, mode === "api" ? /set to OpenAI API, which is no longer configured in \.env/ : /set to Claude CLI, which is no longer configured in \.env/);
     assert.deepEqual(await generateRecipes(1), { error: s.error });
     // With both set up, it stays with its own as well.
-    setEnv({ ...BOTH, AI_MODE: mode === "api" ? "subscription" : "api" });
+    setEnv({ ...BOTH, AI_API_PROVIDERS: "openai", AI_MODE: mode === "api" ? "subscription" : "api" });
     assert.deepEqual(await active(aiPrefs), [choice, model, model]);
+  }
+  nothingSent();
+});
+
+test("a saved API provider that .env leaves out stops AI, though its key is still there", async () => {
+  aiPrefs = { route: "api:openai", mode: "api" };
+  for (const rule of [{ AI_MODE: "subscription" }, { AI_PROVIDER: "claude" }] as Record<string, string>[]) {
+    setEnv({ ...BOTH, ...rule });
+    const s = await aiForHousehold(aiPrefs);
+    assert.ok(s.state === "unavailable");
+    assert.match(s.error, /set to OpenAI API, which is left out by the settings in \.env/);
+    for (const opts of [{}, { choice: "api:openai" }, { choice: "subscription:claude" }]) assert.deepEqual(await generateRecipes(1, opts), { error: s.error });
   }
   nothingSent();
 });

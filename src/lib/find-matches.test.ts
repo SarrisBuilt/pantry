@@ -106,7 +106,7 @@ const aiAnswers = (...answers: unknown[]) => {
       : Response.json({ error: { message: "model overloaded" } }, { status: 500 });
   }) as typeof fetch;
 };
-const AI_ERROR = "OpenAI returned an error (HTTP 500): model overloaded";
+const AI_ERROR = "OpenAI API returned an error (HTTP 500): model overloaded";
 const DESCRIPTION = { query: "whole milk", shortName: "Whole milk", category: "Dairy" };
 
 /** What must hold after a run, whichever AI call failed. */

@@ -120,7 +120,7 @@ test("nothing set is disabled, not an error", async () => {
 test("each provider is detected from its own setting, with its defaults", () => {
   setEnv(ENV.anthropic);
   const choice = {
-    key: "api:anthropic", mode: "api", provider: "anthropic", label: "Anthropic",
+    key: "api:anthropic", mode: "api", provider: "anthropic", label: "Anthropic API",
     recipeModel: "claude-sonnet-4-6", recipeEffort: "default", matcherModel: "claude-haiku-4-5", matcherEffort: "",
     models: ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-5-6", "claude-opus-5-6"].map((id) => ({
       id, label: id, efforts: EFFORTS.anthropic[id], defaultEffort: id === "claude-haiku-4-5" ? "" : "default", source: "built-in",
@@ -200,10 +200,10 @@ test("a 404 from a compatible server points at the prefix, whatever the server s
   const hint = "Check AI_BASE_URL, including its API prefix such as /v1.";
   const shown = (body: unknown) => failure(ask(fakeFetch({ status: 404, body }).impl));
   setEnv(LOCAL);
-  assert.equal(await shown({ error: { message: "Not Found" } }), `OpenAI-compatible server returned an error (HTTP 404): Not Found. ${hint}`);
-  assert.equal(await shown("404 page not found"), `OpenAI-compatible server returned an error (HTTP 404): ${hint}`);
+  assert.equal(await shown({ error: { message: "Not Found" } }), `OpenAI-compatible / local server returned an error (HTTP 404): Not Found. ${hint}`);
+  assert.equal(await shown("404 page not found"), `OpenAI-compatible / local server returned an error (HTTP 404): ${hint}`);
   setEnv(ENV.openai);
-  assert.equal(await shown({ error: { message: "Not Found" } }), "OpenAI returned an error (HTTP 404): Not Found");
+  assert.equal(await shown({ error: { message: "Not Found" } }), "OpenAI API returned an error (HTTP 404): Not Found");
 });
 
 test("a compatible server needs a recipe model and a valid output mode", () => {
@@ -270,6 +270,12 @@ test("an API provider and a CLI side by side, and AI_MODE picks the default", ()
   assert.deepEqual(chosen({ ...LOCAL, AI_SUB_PROVIDER: "codex-cli" }).keys, ["subscription:codex", "api:openai-compatible"]);
   assert.deepEqual(chosen({ ...ALL_KEYS, AI_PROVIDER: "gemini", AI_SUB_PROVIDER: "agy" }).keys, ["subscription:agy", "api:gemini"]);
   assert.deepEqual(chosen({ ...ALL_KEYS, AI_PROVIDER: "claude", AI_SUB_PROVIDER: "claude" }).keys, ["subscription:claude"]);
+  // Asked for a subscription, a key that merely happens to be set is not on offer. One that is named is.
+  const SUB = { AI_SUB_PROVIDER: "claude", AI_MODE: "subscription" };
+  for (const env of [ENV.openai, ALL_KEYS, { AI_BASE_URL: "not an address" }]) assert.deepEqual(chosen({ ...env, ...SUB }).keys, ["subscription:claude"]);
+  for (const name of ["AI_PROVIDER", "AI_API_PROVIDERS"]) assert.deepEqual(chosen({ ...ALL_KEYS, ...SUB, [name]: "openai" }).keys, keys);
+  // Nor does the CLI get what was written for that key.
+  assert.equal(chosen({ ...ENV.openai, ...SUB, AI_MODEL: "for-openai" }).recipeModel, "sonnet");
 });
 
 test("a mode or a CLI that does not add up is refused", () => {
@@ -726,7 +732,7 @@ test("auto gives up after both formats and names the prompt mode", async () => {
     const { impl, sent } = fakeFetch(unsupported("json_schema is not supported"), unsupported(second));
     assert.equal(
       await failure(ask(impl)),
-      `OpenAI-compatible server returned an error (HTTP 400): ${second}. Try setting AI_OUTPUT_MODE=prompt in .env.`,
+      `OpenAI-compatible / local server returned an error (HTTP 400): ${second}. Try setting AI_OUTPUT_MODE=prompt in .env.`,
     );
     assert.deepEqual(sent.map((s) => s.body.response_format.type), ["json_schema", "json_object"]);
   }
@@ -907,17 +913,17 @@ test("an address, a path or a token in a provider's message is not shown, and a 
 test("a body that is not an API error is never shown", async () => {
   setEnv(ENV.openai);
   const shown = await failure(ask(fakeFetch({ status: 502, body: `<html>Authorization: ${KEYS.openai}</html>` }).impl));
-  assert.equal(shown, "OpenAI returned an error (HTTP 502).");
+  assert.equal(shown, "OpenAI API returned an error (HTTP 502).");
 });
 
 test("a failed connection says why, without the key", async () => {
   setEnv(LOCAL);
   const down = (async () => { throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }); }) as typeof fetch;
-  assert.equal(await failure(ask(down)), "Could not reach OpenAI-compatible server (ECONNREFUSED).");
+  assert.equal(await failure(ask(down)), "Could not reach OpenAI-compatible / local server (ECONNREFUSED).");
   // The real fetch quotes a header it cannot send.
   setEnv({ OPENAI_API_KEY: "oai-key☃-222" });
   const shown = await failure(ask(realFetch));
-  assert.equal(shown, "Could not reach OpenAI.");
+  assert.equal(shown, "Could not reach OpenAI API.");
 });
 
 test("a redirect is not followed", async () => {

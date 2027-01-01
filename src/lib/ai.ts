@@ -69,22 +69,22 @@ type ProviderInfo = { label: string; prefix: string; recipeModel: string; matche
 /** `detect`: the setting that says this provider is in use, and that it needs. */
 const HTTP: Record<HttpProvider, ProviderInfo & { detect: string }> = {
   anthropic: {
-    label: "Anthropic", prefix: "ANTHROPIC", detect: "ANTHROPIC_API_KEY", recipeModel: "claude-sonnet-4-6", matcherModel: "claude-haiku-4-5", effort: DEFAULT,
+    label: "Anthropic API", prefix: "ANTHROPIC", detect: "ANTHROPIC_API_KEY", recipeModel: "claude-sonnet-4-6", matcherModel: "claude-haiku-4-5", effort: DEFAULT,
     models: {
       "claude-sonnet-4-6": [...TO_HIGH, "max"], "claude-haiku-4-5": [],
       "claude-sonnet-5-5": TO_MAX, "claude-opus-5-5": TO_MAX, "claude-sonnet-5-6": TO_MAX, "claude-opus-5-6": TO_MAX,
     },
   },
   openai: {
-    label: "OpenAI", prefix: "OPENAI", detect: "OPENAI_API_KEY", recipeModel: "gpt-6-luna", matcherModel: "gpt-6-luna", effort: DEFAULT,
+    label: "OpenAI API", prefix: "OPENAI", detect: "OPENAI_API_KEY", recipeModel: "gpt-6-luna", matcherModel: "gpt-6-luna", effort: DEFAULT,
     models: { "gpt-6-luna": TO_XHIGH, "gpt-6.1-terra": TO_XHIGH, "gpt-6.2-sol": TO_XHIGH },
   },
   gemini: {
-    label: "Google Gemini", prefix: "GEMINI", detect: "GEMINI_API_KEY", recipeModel: "gemini-3.5-flash-lite", matcherModel: "gemini-3.5-flash-lite", effort: DEFAULT,
+    label: "Gemini API", prefix: "GEMINI", detect: "GEMINI_API_KEY", recipeModel: "gemini-3.5-flash-lite", matcherModel: "gemini-3.5-flash-lite", effort: DEFAULT,
     models: { "gemini-3.5-flash-lite": [DEFAULT, "minimal", "low", "medium", "high"], "gemini-3.8-flash": TO_HIGH },
   },
   // No default model: only the person running the server knows what it serves.
-  "openai-compatible": { label: "OpenAI-compatible server", prefix: "COMPATIBLE", detect: "AI_BASE_URL", recipeModel: "", matcherModel: "", models: {}, effort: DEFAULT },
+  "openai-compatible": { label: "OpenAI-compatible / local server", prefix: "COMPATIBLE", detect: "AI_BASE_URL", recipeModel: "", matcherModel: "", models: {}, effort: DEFAULT },
 };
 /** Programs on this machine. Never used because they are installed, only when a setting or a household turns them on. */
 const CLI: Record<CliProvider, ProviderInfo> = {
@@ -249,8 +249,12 @@ function readCli(provider: CliProvider, shared: Shared, picky = false): CliConfi
 /** AI_MODE asks for a subscription and .env names none. Fine for a household that turned one on itself, and for nobody else. */
 const NO_SUBSCRIPTION = "AI_MODE is subscription, but no subscription CLI is set up in .env or turned on in Stores & settings. Turn one on there, or set AI_SUB_PROVIDER.";
 
-/** The first one of `mode` is where a household starts. There can be none when that is subscription, see NO_SUBSCRIPTION. */
-type Settings = { apis: ApiConfig[]; subs: CliConfig[]; mode: AiMode };
+/**
+ * The first one of `mode` is where a household starts. There can be none when that
+ * is subscription, see NO_SUBSCRIPTION. `cliShared`: the shared settings that are
+ * about the default CLI.
+ */
+type Settings = { apis: ApiConfig[]; subs: CliConfig[]; mode: AiMode; cliShared: Shared };
 
 /** Everything the settings say, null when they name no provider. Throws a SettingsError. */
 function readSettings(): Settings | null {
@@ -270,9 +274,13 @@ function readSettings(): Settings | null {
   // The one named on its own comes first, and so is the default of its kind.
   const cliNames = new Set([...(isCli(main) ? [main] : []), ...(sub ? [sub] : []), ...many("AI_SUB_PROVIDERS", CLI_NAMES)]);
   const httpNames = new Set([...(main && !isCli(main) ? [main] : []), ...many("AI_API_PROVIDERS", HTTP_NAMES)]);
-  // A CLI in AI_PROVIDER means that keys which happen to be set stay unused.
-  if (!main && !httpNames.size) {
-    const found = HTTP_NAMES.filter((p) => setting(HTTP[p].detect));
+  const mode = setting("AI_MODE").toLowerCase();
+  if (mode && mode !== "api" && mode !== "subscription") return invalid("AI_MODE in .env must be api or subscription.");
+
+  // A CLI in AI_PROVIDER means that keys which happen to be set stay unused, and
+  // so does asking for a subscription in AI_MODE.
+  const found = !main && !httpNames.size ? HTTP_NAMES.filter((p) => setting(HTTP[p].detect)) : [];
+  if (mode !== "subscription") {
     // Guessing here could bill the wrong account.
     if (found.length > 1) {
       invalid(`Multiple AI providers are configured (${found.join(", ")}). Set AI_PROVIDER in .env to pick one, or list the ones to offer in AI_API_PROVIDERS.`);
@@ -280,15 +288,16 @@ function readSettings(): Settings | null {
     found.forEach((p) => httpNames.add(p));
   }
 
-  const mode = setting("AI_MODE").toLowerCase();
-  if (mode && mode !== "api" && mode !== "subscription") return invalid("AI_MODE in .env must be api or subscription.");
   if (mode === "api" && !httpNames.size) invalid("AI_MODE is api, but no API provider is set up in .env.");
   if (!httpNames.size && !cliNames.size && !mode) return null;
   // AI_MODEL and the like are about the default API provider, and AI_SUB_MODEL
-  // about the default CLI, which without an API provider goes by both.
+  // about the default CLI, which without an API provider goes by both. A key that
+  // is set and left unused can still be what AI_MODEL is about.
+  const cliShared: Shared = httpNames.size || found.length ? ["AI_SUB_"] : ["AI_SUB_", "AI_"];
   return {
     apis: [...httpNames].map((p, i) => readHttp(p, i === 0 ? ["AI_"] : [])),
-    subs: [...cliNames].map((p, i) => readCli(p, i > 0 ? [] : httpNames.size ? ["AI_SUB_"] : ["AI_SUB_", "AI_"])),
+    subs: [...cliNames].map((p, i) => readCli(p, i > 0 ? [] : cliShared)),
+    cliShared,
     // With both set up and no choice made, the one that does not bill by use.
     mode: (mode as AiMode | "") || (cliNames.size ? "subscription" : "api"),
   };
@@ -323,7 +332,23 @@ export function getEnvAi(): EnvAi {
   return start ? { state: "ok", choices, start } : { state: "ok", choices, needsSubscription: NO_SUBSCRIPTION };
 }
 
-/** The same by itself, without a household. */
+/**
+ * Every API provider, set up or not. `isSet`: .env has its key or address, which
+ * itself never leaves this file. `hint`: what to change in .env to have it on offer.
+ */
+export function getApiSettings(): { key: string; label: string; isSet: boolean; hint: string }[] {
+  const leftOutBy = ["AI_API_PROVIDERS", "AI_PROVIDER"].find(setting) ?? "AI_MODE";
+  return HTTP_NAMES.map((provider) => {
+    const { label, detect } = HTTP[provider];
+    const isSet = setting(detect) !== "";
+    const hint = isSet
+      ? `${detect} is set, but ${leftOutBy} in .env leaves it out. Add ${provider} to AI_API_PROVIDERS to offer it.`
+      : `Set ${detect}${provider === "openai-compatible" ? " and AI_MODEL" : ""} in .env`;
+    return { key: `api:${provider}`, label, isSet, hint };
+  });
+}
+
+/** What .env sets up by itself, without a household. */
 export function getAiStatus(): AiStatus {
   const env = getEnvAi();
   if (env.state === "invalid") return env;
@@ -341,14 +366,14 @@ export function getAiStatus(): AiStatus {
  */
 function cliConfig(provider: CliProvider): CliConfig & { alone: AiChoice | null } {
   const c = resolveConfig();
-  const { apis, subs } = c.state === "ready" ? c : { apis: [], subs: [] };
+  const { subs, cliShared } = c.state === "ready" ? c : { subs: [], cliShared: ["AI_SUB_", "AI_"] as Shared };
   const named = subs.find((s) => s.choice.provider === provider);
   if (named) return { ...named, alone: named.choice };
   if (subs.length || c.state === "invalid") {
     const plain = readCli(provider, []);
     return { ...plain, alone: plain.choice };
   }
-  const shared = readCli(provider, apis.length ? ["AI_SUB_"] : ["AI_SUB_", "AI_"], true);
+  const shared = readCli(provider, cliShared, true);
   try {
     return { ...shared, alone: readCli(provider, []).choice };
   } catch (err) {

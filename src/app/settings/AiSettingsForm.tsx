@@ -2,6 +2,7 @@
 import { useActionState, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { AiChoice } from "@/lib/ai";
+import type { ProviderOption } from "@/lib/ai-prefs";
 import { refreshSubscriptionsAction, saveAiPrefsAction, setSubscriptionAction, type AiPrefsResult } from "../actions";
 import { fieldsKey, ModelFields, ProviderOptions } from "../ModelFields";
 import { submitKeeping } from "../submitKeeping";
@@ -47,7 +48,7 @@ function SubscriptionSwitch({ row: { provider, label, connected, note, on } }: {
         <input type="hidden" name="provider" value={provider} />
         <input type="hidden" name="on" value={on ? "0" : "1"} />
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span className="font-medium text-text-1">{label}</span>
+          <span className={`font-medium ${connected || on ? "text-text-1" : "text-text-3"}`}>{label}</span>
           <span className={`badge ${connected ? "border-brand-line bg-brand-lo text-brand" : on ? "border-warn-line bg-warn-lo text-warn" : "text-text-3"}`}>
             {connected ? "Connected" : "Not connected"}
           </span>
@@ -76,9 +77,10 @@ function SubscriptionSwitch({ row: { provider, label, connected, note, on } }: {
 /**
  * Picks the provider, and the model and effort for each job. `active`: the key
  * of the choice in use, or null when the saved one is gone. Then nothing is
- * preselected: a provider decides who pays.
+ * preselected: a provider decides who pays. `options`: every provider, so that
+ * the list also shows what cannot be picked, and why.
  */
-export function AiSettingsForm({ choices, active }: { choices: AiChoice[]; active: string | null }) {
+export function AiSettingsForm({ choices, options, active }: { choices: AiChoice[]; options: ProviderOption[]; active: string | null }) {
   const [state, action, pending] = useActionState<AiPrefsResult | null, FormData>(saveAiPrefsAction, null);
   const [key, setKey] = useState(active);
   const choice = choices.find((c) => c.key === key) ?? choices.find((c) => c.key === active);
@@ -89,9 +91,10 @@ export function AiSettingsForm({ choices, active }: { choices: AiChoice[]; activ
         Active provider
         <select name="choice" value={choice?.key ?? ""} onChange={(e) => setKey(e.target.value)} className="field-input">
           {!choice && <option value="" disabled>Pick one</option>}
-          <ProviderOptions choices={choices} />
+          <ProviderOptions options={options} />
         </select>
       </label>
+      {choices.length === 0 && <p>None can be picked yet. Turn on a connected subscription CLI, or set up an API provider.</p>}
       {choice && (
         <>
           <p>
