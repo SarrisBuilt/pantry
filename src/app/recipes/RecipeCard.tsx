@@ -1,22 +1,24 @@
 import type { Recipe } from "@prisma/client";
-import { ChevronRight, Clock, Star, Trash2, Users } from "lucide-react";
+import { ChevronRight, Clock, Dumbbell, Star, Trash2, Users } from "lucide-react";
 import { VERDICTS, verdictLabels } from "@/lib/meal-profile";
-import type { GeneratedRecipe } from "@/lib/recipes";
+import { isFromFit, numberOrNull, storedRecipe } from "@/lib/recipe-json";
 import { recipeFavoriteAction, recipeMadeAction, deleteRecipeAction } from "../actions";
 import { summaryReset } from "../ui";
+import { SendToFitButton } from "./SendToFitButton";
 
-type RecipeDisplay = Partial<GeneratedRecipe>;
-
-export function recipeDisplay(r: Recipe): RecipeDisplay {
-  return r.recipeJson as unknown as RecipeDisplay;
-}
-
-export function RecipeCard({ r, kids }: { r: Recipe; kids: number }) {
-  const data = recipeDisplay(r);
+/** `fit`: Fit is set up, so a recipe can be sent there. */
+export function RecipeCard({ r, kids, fit }: { r: Recipe; kids: number; fit: boolean }) {
+  const data = storedRecipe(r.recipeJson);
   const labels = verdictLabels(kids);
   const ingredients = data.ingredients ?? [];
   const sections = data.stepSections ?? [];
   const n = data.nutrition;
+  // Only what is known: a meal from Fit has calories and protein and no more.
+  const facts = ([["calories", "", "cal"], ["proteinG", "g", "protein"], ["carbsG", "g", "carbs"], ["fatG", "g", "fat"], ["fiberG", "g", "fiber"], ["sodiumMg", "mg", "sodium"]] as const)
+    .flatMap(([key, unit, label]) => {
+      const value = numberOrNull(n?.[key]);
+      return value === null ? [] : [{ label, text: `${value}${unit}` }];
+    });
 
   return (
     <article className="surface-card p-4 sm:p-5">
@@ -30,6 +32,12 @@ export function RecipeCard({ r, kids }: { r: Recipe; kids: number }) {
           <span className="badge">
             <Users className="size-3 shrink-0" />
             serves {data.servings}
+          </span>
+        )}
+        {isFromFit(data) && (
+          <span className="badge border-info-line bg-info-lo text-info">
+            <Dumbbell className="size-3 shrink-0" />
+            From Fit
           </span>
         )}
         {r.favorite && (
@@ -78,24 +86,17 @@ export function RecipeCard({ r, kids }: { r: Recipe; kids: number }) {
         </div>
       )}
 
-      {/* Nutrition facts (per serving, model estimate) */}
-      {n && (
+      {/* Nutrition facts (per serving, estimate) */}
+      {facts.length > 0 && (
         <div className="mt-5">
           <h4 className={sectionLabel}>
             Nutrition <span className="font-normal normal-case tracking-normal">· per serving, estimated</span>
           </h4>
           <dl className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-6">
-            {[
-              [`${n.calories}`, "cal"],
-              [`${n.proteinG}g`, "protein"],
-              [`${n.carbsG}g`, "carbs"],
-              [`${n.fatG}g`, "fat"],
-              [`${n.fiberG}g`, "fiber"],
-              [`${n.sodiumMg}mg`, "sodium"],
-            ].map(([val, label]) => (
+            {facts.map(({ label, text }) => (
               <div key={label} className="flex min-w-0 flex-col-reverse rounded-lg border border-line bg-bg-2 px-2.5 py-1.5">
                 <dt className="text-xs text-text-3">{label}</dt>
-                <dd className="font-mono text-sm font-semibold tabular-nums">{val}</dd>
+                <dd className="font-mono text-sm font-semibold tabular-nums">{text}</dd>
               </div>
             ))}
           </dl>
@@ -141,6 +142,7 @@ export function RecipeCard({ r, kids }: { r: Recipe; kids: number }) {
           </select>
           <button className="btn btn-sm btn-secondary">Made it</button>
         </form>
+        {fit && <SendToFitButton recipeId={r.id} />}
         <form action={deleteRecipeAction} className="ml-auto">
           <input type="hidden" name="recipeId" value={r.id} />
           <button aria-label="Delete recipe" title="Delete recipe" className="btn btn-sm btn-ghost px-2.5 text-text-3 hover:text-bad">

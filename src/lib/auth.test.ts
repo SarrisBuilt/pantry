@@ -7,6 +7,7 @@ import { stubModules } from "./test-stubs.mjs";
 stubModules({
   "next/headers": "export const cookies = null",
   "next/navigation": "export const redirect = null",
+  "next/server": "export const NextResponse = { next: () => 'through', json: (_body, { status }) => status, redirect: (url) => url.pathname }",
 });
 const saved = { ...process.env };
 afterEach(() => { process.env = { ...saved }; });
@@ -64,4 +65,12 @@ test("cookie security follows APP_URL unless overridden", async () => {
   assert.deepEqual(await load({ APP_URL: "https://pantry.example" }), [true, "__Host-pantry_session"]);
   assert.deepEqual(await load({ APP_URL: "https://pantry.example", COOKIE_SECURE: "0" }), [false, "pantry_session"]);
   assert.deepEqual(await load({ COOKIE_SECURE: "1" }), [true, "__Host-pantry_session"]);
+});
+
+test("only the public addresses get past the middleware without a login", async () => {
+  const { middleware } = await import("../middleware.ts");
+  const visit = (pathname: string) => middleware({ nextUrl: { pathname, clone: () => ({}) }, cookies: { get: () => undefined } } as never);
+  for (const open of ["/login", "/api/health", "/api/cron/scout", "/api/mcp"]) assert.equal(await visit(open), "through", open);
+  for (const closed of ["/api/mcp/", "/api/mcp/x", "/api/mcpx", "/api/MCP", "/api/progress"]) assert.equal(await visit(closed), 401, closed);
+  for (const page of ["/", "/settings", "/recipes"]) assert.equal(await visit(page), "/login", page);
 });

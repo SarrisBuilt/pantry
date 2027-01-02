@@ -1,8 +1,10 @@
 import { ChevronRight, History } from "lucide-react";
 import { requireSession } from "@/lib/auth";
 import { readMealProfile } from "@/lib/meal-profile";
+import { fitPeerStatus } from "@/lib/mcp-client";
+import { storedRecipe } from "@/lib/recipe-json";
 import { withHouseholdScope } from "@/lib/tenant";
-import { RecipeCard, recipeDisplay } from "../RecipeCard";
+import { RecipeCard } from "../RecipeCard";
 import { RecipeTabs } from "../RecipeTabs";
 import { PageHeader } from "../../parts";
 import { summaryReset } from "../../ui";
@@ -29,10 +31,12 @@ export default async function FavoritesPage() {
     return { favorites, history, kids: readMealProfile(household.mealProfile).kids };
   });
 
+  const fit = fitPeerStatus().state === "configured";
+
   // Folder by dishType; old recipes without one land under "Other".
   const folders = new Map<string, typeof data.favorites>();
   for (const r of data.favorites) {
-    const key = recipeDisplay(r).dishType?.trim() || "Other";
+    const key = storedRecipe(r.recipeJson).dishType?.trim() || "Other";
     const list = folders.get(key) ?? [];
     list.push(r);
     folders.set(key, list);
@@ -61,7 +65,7 @@ export default async function FavoritesPage() {
             <span className="badge font-mono tabular-nums">{folders.get(name)!.length}</span>
           </summary>
           <div className="mt-3 grid gap-3">
-            {folders.get(name)!.map((r) => <RecipeCard key={r.id} r={r} kids={data.kids} />)}
+            {folders.get(name)!.map((r) => <RecipeCard key={r.id} r={r} kids={data.kids} fit={fit} />)}
           </div>
         </details>
       ))}
@@ -75,7 +79,7 @@ export default async function FavoritesPage() {
             <span className="badge font-mono tabular-nums">{data.history.length}</span>
           </summary>
           <div className="mt-3 grid gap-3">
-            {data.history.map((r) => <RecipeCard key={r.id} r={r} kids={data.kids} />)}
+            {data.history.map((r) => <RecipeCard key={r.id} r={r} kids={data.kids} fit={fit} />)}
           </div>
         </details>
       )}

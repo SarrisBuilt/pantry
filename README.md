@@ -21,6 +21,7 @@ Keep one household grocery list, track what is actually in your kitchen, compare
 - **One-click single-store fills:** Routes each needed item to its favorite store or cheapest in-stock store, consolidates small under-5-item stores automatically, and fills one store's cart on demand.
 - **Pantry inventory and restock cadences:** Track on-hand counts grouped by aisle. Hitting `0` automatically marks an item as needed; restocking clears it. Optional per-item cadences surface "due for restock" reminders.
 - **Inventory-driven AI dinner recipes (optional):** Turns what is actually on hand into 4 structured dinner recipes tailored to your household (adults, kids, servings, allergies, dietary rules, likes/dislikes), with favorites organized by dish type and a rating loop (`Liked it` / `Meh` / `Pass`) that shapes future batches.
+- **MCP server and Fit bridge (optional):** Let an MCP client read your pantry and add to the grocery list, or connect a Fit install so recipes aim for its dinner targets. Off until you set a token.
 - **Strictly fill-only & private:** Never opens checkout, never submits payment or 2FA codes, never removes items already in a cart, and never lowers existing quantities. Zero analytics, zero intermediate servers, and dual-role PostgreSQL RLS under the hood.
 
 ---
@@ -227,6 +228,51 @@ OLLAMA_HOST=172.17.0.1:11434 ollama pull llama3.1
 
 ---
 
+## Optional MCP Bridge (Fit and Other MCP Clients)
+
+Pantry works on its own with all of this left blank. Both directions are set in `.env`, and **Stores & settings** shows what is set up.
+
+### Pantry as an MCP server
+
+Set a token, made with `openssl rand -hex 32`, and restart. The server is at `/api/mcp` under your Pantry address: stateless Streamable HTTP, protocol `2025-03-26`, `Authorization: Bearer` only.
+
+- `MCP_SECRET` reads and writes. `MCP_READ_SECRET` only reads.
+- `MCP_ALLOWED_TOOLS` narrows either one to the tools you list. It never gives a read-only token a tool that writes.
+
+| Tool | Writes | What it does |
+|---|---|---|
+| `get_pantry_inventory` | no | What is on hand, what is needed, and who the household cooks for. |
+| `list_pantry_recipes` | no | Up to 30 recipes, with nutrition per serving. |
+| `add_to_grocery_list` | yes | Marks up to 15 items as needed. Never changes an on-hand count, and asking twice changes nothing. |
+| `save_recipe_from_fit` | yes | Saves a meal as a recipe. The same `sourceId` updates it instead of adding another. |
+
+No tool opens the browser, fills a cart or orders anything. Most MCP clients take a config like this:
+
+```json
+{
+  "mcpServers": {
+    "pantry": {
+      "type": "http",
+      "url": "http://127.0.0.1:3008/api/mcp",
+      "headers": { "Authorization": "Bearer YOUR_MCP_SECRET" }
+    }
+  }
+}
+```
+
+A browser page may call it only from your `APP_URL` or from this machine. Use HTTPS as soon as a request leaves the machine, since the token travels with it.
+
+### Pantry as a client of Fit
+
+Set `FIT_MCP_URL` (Fit's address ending in `/api/mcp`) and `FIT_MCP_TOKEN` (the `MCP_SECRET` of that Fit), then press **Test connection** in **Stores & settings**.
+
+- New recipe batches aim each adult serving at Fit's dinner calories and protein. Your household's allergies, dietary rules and kids come first. Fit's targets, dietary notes and training goal go to your AI provider with the rest of the recipe request.
+- Each recipe gets a **Send to Fit** button, which saves one serving of it as a favorite meal there.
+- When Fit does not answer, recipes are made without it and the page says so.
+- Recipes saved from Fit carry a **From Fit** badge and stay when a new batch replaces the suggestions.
+
+---
+
 ## Using It on Your Phone
 
 By default, Docker publishes port `3008` only on `127.0.0.1` (`BIND_HOST=127.0.0.1`) and local Node binds only to `127.0.0.1`.
@@ -304,6 +350,9 @@ Real environment variables always override `.env`.
 | `AI_SUB_MODEL`, `AI_SUB_RECIPE_MODEL`, `AI_SUB_MATCHER_MODEL`, `AI_SUB_MODELS` | *(CLI default)* | The model settings of the default subscription CLI. |
 | `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | Program name or full path of each CLI, or full path of its Node script. |
 | `AGY_QUOTA_RESERVE`, `AGY_REQUIRE_TIER` | `0.03`, *(empty)* | `agy` only: share of the quota to leave unused (`0` uses it all), and a plan name to insist on. |
+| `MCP_SECRET`, `MCP_READ_SECRET` | *(empty)* | Turn on the MCP server at `/api/mcp`: one token that reads and writes, one that only reads. |
+| `MCP_ALLOWED_TOOLS` | *(empty)* | Only these MCP tools, comma separated. Blank: all that the token may use. |
+| `FIT_MCP_URL`, `FIT_MCP_TOKEN` | *(empty)* | A Fit install to take calorie and protein targets from and send recipes to. |
 | `CRON_SECRET` | *(empty)* | Enables `POST /api/cron/scout` (`x-cron-secret` header) for overnight price refreshes. |
 | `DATA_DIR` | `./data` | Storage folder for Instacart browser profile, lock, optional diag screenshots, and short-lived AI CLI job folders. |
 | `INSTACART_HEADLESS`, `INSTACART_DIAG` | `true`, `0` | Show browser locally (`false`) or save failure screenshots (`1`). |
@@ -344,6 +393,7 @@ npm run test:rls
 - `src/lib/optimizer.ts` holds the fee-aware subset-enumeration cart planner (heuristic, up to 12 enabled stores; items are assigned greedily per subset, so the plan is always shown for review first).
 - `src/lib/ai.ts`, `src/lib/recipes.ts`, and `src/lib/meal-profile.ts` hold the zero-SDK provider-agnostic AI client and household recipe prompts.
 - `src/lib/cli-providers.ts`, `src/lib/cli-exec.ts`, `src/lib/windows-jobs.ts`, and `src/lib/agy-gate.mjs` run the subscription CLIs: sign-in checks, no tools, one private folder per run. `src/lib/ai-prefs.ts` holds what each household turned on and picked.
+- `src/lib/mcp-server.ts` is the MCP protocol and who may call what, `src/lib/mcp-pantry.ts` the four tools, and `src/lib/mcp-client.ts` the calls to Fit.
 - `prisma/rls.sql` + `scripts/init-db.mjs` enforce strict dual-role tenant isolation.
 
 ## License

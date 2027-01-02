@@ -1,5 +1,4 @@
 import "server-only";
-import { createHash, timingSafeEqual } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { SignJWT } from "jose";
 import { cookies } from "next/headers";
@@ -13,6 +12,7 @@ import {
   type EdgeSession,
 } from "@/lib/auth-edge";
 import { decodePasswordHash } from "@/lib/password-hash";
+import { safeEqual } from "@/lib/safe-equal";
 
 const SESSION_SECONDS = 60 * 60 * 24 * 30;
 
@@ -26,12 +26,6 @@ export function authConfigError(): string | null {
   if (!decodePasswordHash(process.env.AUTH_PASSWORD_HASH)) return "AUTH_PASSWORD_HASH is missing or not a valid hash";
   if (!authSecretKey()) return `AUTH_SECRET must be at least ${MIN_AUTH_SECRET_BYTES} bytes`;
   return null;
-}
-
-/** Equal strings, in time that does not depend on where they differ. */
-export function safeEqual(a: string, b: string): boolean {
-  const digest = (s: string) => createHash("sha256").update(s, "utf8").digest();
-  return timingSafeEqual(digest(a), digest(b));
 }
 
 export async function verifyCredentials(username: string, plain: string): Promise<boolean> {

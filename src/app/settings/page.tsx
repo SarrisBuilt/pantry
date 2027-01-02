@@ -8,6 +8,7 @@ import { StoreLinkForm } from "../StoreLinkForm";
 import { PageHeader } from "../parts";
 import { summaryReset } from "../ui";
 import { AiCard, AiSection } from "./AiSection";
+import { McpSection } from "./McpSection";
 import { AddStoreForm, StoreCard } from "./StoreForms";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +33,8 @@ export default async function SettingsPage() {
       <Suspense fallback={<AiCard />}>
         <AiSection aiPrefs={household.aiPrefs} />
       </Suspense>
+
+      <McpSection />
 
       <section className="grid min-w-0 gap-3">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">

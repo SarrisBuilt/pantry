@@ -3,7 +3,9 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { AI_SETUP_HINT, generateStructuredJson, MAX_RUN_MS } from "@/lib/ai";
 import { aiForHousehold, targetFor, type AiPick } from "@/lib/ai-prefs";
-import { buildRecipePrompt, readMealProfile } from "@/lib/meal-profile";
+import { fetchFitTargets, fitPeer, fitPeerStatus, peerErrorText } from "@/lib/mcp-client";
+import { buildRecipePrompt, readMealProfile, type FitTargets } from "@/lib/meal-profile";
+import { isFromFit } from "@/lib/recipe-json";
 import { withHouseholdScope } from "@/lib/tenant";
 
 // Recipe generator. One AI call per request: current inventory, the meal
@@ -47,8 +49,24 @@ export type GeneratedRecipe = z.infer<typeof BaseRecipe> & { kidAppeal?: string 
 export const recipeBatch = (hasKids: boolean): z.ZodType<{ recipes: GeneratedRecipe[] }> =>
   z.object({ recipes: z.array(hasKids ? FamilyRecipe : BaseRecipe) });
 
+/**
+ * What Fit says to aim for. Recipes never depend on it: without an answer there
+ * is a note on why, and the batch is made as if Fit was not there.
+ */
+async function askFit(): Promise<{ targets?: FitTargets; fitNote?: string }> {
+  const { state, hint } = fitPeerStatus();
+  if (state === "unset") return {};
+  const peer = fitPeer();
+  if (!peer) return { fitNote: `Made without Fit's targets. ${hint}` };
+  try {
+    return { targets: await fetchFitTargets(peer) };
+  } catch (err) {
+    return { fitNote: `Made without Fit's targets. ${peerErrorText(err)}` };
+  }
+}
+
 /** `pick`: a provider, model and effort for this batch only, out of what the household has on. Blank parts: what it saved. */
-export async function generateRecipes(householdId: number, pick: AiPick = {}): Promise<{ recipes: GeneratedRecipe[] } | { error: string }> {
+export async function generateRecipes(householdId: number, pick: AiPick = {}): Promise<{ recipes: GeneratedRecipe[]; fitNote?: string } | { error: string }> {
   const ctx = await withHouseholdScope(householdId, async (tx) => {
     const household = await tx.household.findUniqueOrThrow({ where: { id: householdId } });
     const items = await tx.item.findMany({ where: { onHand: { gt: 0 } }, orderBy: { name: "asc" } });
@@ -69,7 +87,8 @@ export async function generateRecipes(householdId: number, pick: AiPick = {}): P
     return { error: "Nothing in inventory. Set on-hand counts on the inventory page first." };
   }
 
-  const { system, user } = buildRecipePrompt(ctx.profile, ctx.items, ctx.history);
+  const { targets, fitNote } = await askFit();
+  const { system, user } = buildRecipePrompt(ctx.profile, ctx.items, ctx.history, targets);
   const { recipes } = await generateStructuredJson({
     role: "recipe",
     name: "recipe_batch",
@@ -85,12 +104,17 @@ export async function generateRecipes(householdId: number, pick: AiPick = {}): P
   if (recipes.length === 0) return { error: "Recipe generation failed. Try again." };
 
   // Each batch replaces the previous one. Favorites, and recipes that were made
-  // or rated, are kept: they teach the next batch.
+  // or rated, are kept: they teach the next batch. So are those saved from Fit,
+  // which no batch of ours can bring back.
   await withHouseholdScope(householdId, async (tx) => {
-    await tx.recipe.deleteMany({ where: { favorite: false, madeAt: null, verdict: null } });
+    const unsaved = { favorite: false, madeAt: null, verdict: null };
+    const old = await tx.recipe.findMany({ where: unsaved, select: { id: true, recipeJson: true } });
+    const gone = old.filter((r) => !isFromFit(r.recipeJson)).map((r) => r.id);
+    // Asked again: one may have been starred since.
+    await tx.recipe.deleteMany({ where: { id: { in: gone }, ...unsaved } });
     await tx.recipe.createMany({
       data: recipes.map((r) => ({ householdId, title: r.title, recipeJson: r as Prisma.InputJsonObject })),
     });
   });
-  return { recipes };
+  return { recipes, ...(fitNote && { fitNote }) };
 }
