@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { cleanText } from "@/lib/clean-text";
 import { allowedToolNames, MCP_PROTOCOL_VERSION, mcpSecrets, permittedTools, type McpTool } from "@/lib/mcp-server";
+import { numberOrNull, storedRecipe } from "@/lib/recipe-json";
 
 // A small MCP client over Streamable HTTP, and what .env says about both ends of
 // the bridge to Fit. Nothing here ever puts an address or a token in a message:
@@ -11,6 +12,8 @@ import { allowedToolNames, MCP_PROTOCOL_VERSION, mcpSecrets, permittedTools, typ
 const MAX_ANSWER_BYTES = 256 * 1024;
 export const READ_TIMEOUT_MS = 8_000;
 export const WRITE_TIMEOUT_MS = 12_000;
+/** For saying goodbye to a session, which nobody should have to wait for. */
+const END_TIMEOUT_MS = 1_000;
 
 /** `name` is how messages call the other side. */
 export type McpPeer = { name: string; url: string; token: string };
@@ -23,20 +26,47 @@ export const peerErrorText = (err: unknown) => (err instanceof McpClientError ? 
 
 // --- Calls ---------------------------------------------------------------
 
-async function readCapped(res: Response, name: string): Promise<string> {
-  const chunks: Uint8Array[] = [];
+/** The body as it comes in, up to the limit. Leaving the loop early closes the connection. */
+async function* bodyOf(res: Response, name: string) {
   const reader = res.body?.getReader();
-  for (let size = 0; reader; ) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_ANSWER_BYTES) {
-      reader.cancel().catch(() => {});
-      throw new McpClientError(`${name} sent more than 256 KiB, so Pantry stopped reading.`);
+  if (!reader) return;
+  try {
+    for (let size = 0; ; ) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      size += value.byteLength;
+      if (size > MAX_ANSWER_BYTES) throw new McpClientError(`${name} sent more than 256 KiB, so Pantry stopped reading.`);
+      yield value;
     }
-    chunks.push(value);
+  } finally {
+    reader.cancel().catch(() => {});
   }
-  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** The data of each event in an event stream, as soon as the event is complete. */
+async function* eventsOf(body: AsyncIterable<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let partial = "", data: string[] = [], afterCr = false;
+  for await (const chunk of body) {
+    let text = decoder.decode(chunk, { stream: true });
+    if (!text) continue;
+    // A line can end in \r\n, and the two can come in different chunks.
+    if (afterCr && text.startsWith("\n")) text = text.slice(1);
+    afterCr = text.endsWith("\r");
+    const lines = text.split(/\r\n|\n|\r/);
+    lines[0] = partial + lines[0];
+    partial = lines.pop()!;
+    for (const line of lines) {
+      if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      else if (line === "" && data.length > 0) {
+        yield data.join("\n");
+        data = [];
+      }
+    }
+  }
+  // The last one, from a server that leaves out the blank line after it.
+  if (partial.startsWith("data:")) data.push(partial.slice(5));
+  if (data.length > 0) yield data.join("\n");
 }
 
 function httpProblem(name: string, status: number): string {
@@ -46,13 +76,28 @@ function httpProblem(name: string, status: number): string {
   return `${name} answered with HTTP ${status}.`;
 }
 
-/** The JSON-RPC messages in an answer, which a server may send as JSON or as an event stream. */
-function messagesIn(body: string, contentType: string): unknown[] {
-  const texts = /^text\/event-stream/i.test(contentType)
-    ? body.split(/\r?\n\r?\n/).map((event) => event.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5)).join("\n"))
-    : [body];
-  // flatMap: several answers may come as one batch.
-  return texts.filter((t) => t.trim()).flatMap((t) => JSON.parse(t));
+/** The message with this id in a piece of JSON, which may be a batch. */
+function messageIn(json: string, id: string): unknown {
+  try {
+    return [JSON.parse(json)].flat().find((m) => m?.id === id);
+  } catch {
+    return undefined; // Not JSON. Same as no answer.
+  }
+}
+
+/** The message with this id. A server may send it as JSON, or in an event stream that it then leaves open. */
+async function answerIn(res: Response, name: string, id: string): Promise<unknown> {
+  const body = bodyOf(res, name);
+  if (/^text\/event-stream/i.test(res.headers.get("content-type") ?? "")) {
+    for await (const event of eventsOf(body)) {
+      const message = messageIn(event, id);
+      if (message) return message;
+    }
+    return undefined;
+  }
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of body) chunks.push(chunk);
+  return messageIn(Buffer.concat(chunks).toString("utf8"), id);
 }
 
 const Answer = z.object({
@@ -61,40 +106,43 @@ const Answer = z.object({
   error: z.object({ code: z.number(), message: z.string() }).optional(),
 });
 
-/** One conversation: its clock, and what the server said when it began. */
-type Session = { peer: McpPeer; timeoutMs: number; signal: AbortSignal; version: string; id: string | null };
+/** One conversation: its clock, and what the server said when it began. `id`: only from a server that keeps sessions. */
+type Session = { peer: McpPeer; timeoutMs: number; signal: AbortSignal; open: boolean; version: string; id: string | null };
+
+/** The server does not know the session any more. It has done nothing with the message. */
+class SessionGoneError extends McpClientError {}
+
+const headersOf = ({ peer, version, id }: Session) => ({
+  Authorization: `Bearer ${peer.token}`,
+  "MCP-Protocol-Version": version,
+  ...(id && { "Mcp-Session-Id": id }),
+});
 
 /** Sends one message. A request (one with an id) comes back with its result, a notification with {}. */
 async function send(session: Session, message: { id?: string; method: string; params?: Record<string, unknown> }) {
   const { peer, timeoutMs, signal } = session;
-  const { name, url, token } = peer;
-  let body: string, contentType: string;
+  const { name, url } = peer;
+  let found: unknown;
   try {
     const res = await fetch(url, {
       method: "POST",
       redirect: "error",
       cache: "no-store",
       signal,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": session.version,
-        ...(session.id && { "Mcp-Session-Id": session.id }),
-      },
+      headers: { ...headersOf(session), "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", ...message }),
     });
     if (!res.ok) {
       res.body?.cancel().catch(() => {});
+      if (res.status === 404 && session.id) throw new SessionGoneError(`${name} ended the session before it answered.`);
       throw new McpClientError(httpProblem(name, res.status));
     }
-    session.id ??= res.headers.get("mcp-session-id");
+    if (message.method === "initialize") session.id = res.headers.get("mcp-session-id");
     if (message.id === undefined) {
       res.body?.cancel().catch(() => {});
       return {};
     }
-    contentType = res.headers.get("content-type") ?? "";
-    body = await readCapped(res, name);
+    found = await answerIn(res, name, message.id);
   } catch (err) {
     if (err instanceof McpClientError) throw err;
     if (signal.aborted) throw new McpClientError(`${name} did not answer within ${timeoutMs / 1000} seconds.`);
@@ -102,46 +150,80 @@ async function send(session: Session, message: { id?: string; method: string; pa
     throw new McpClientError(/redirect/i.test(cause) ? `${name} sent Pantry on to another address, which it does not follow.` : `${name} could not be reached.`);
   }
 
-  let answer: z.infer<typeof Answer> | undefined;
-  try {
-    answer = Answer.safeParse(messagesIn(body, contentType).find((m) => (m as { id?: unknown } | null)?.id === message.id)).data;
-  } catch {
-    // Not JSON. Same as no answer.
-  }
+  const answer = Answer.safeParse(found).data;
   if (answer?.error) throw new McpClientError(`${name} said no: ${theirWords(peer, answer.error.message)}`);
   if (!answer?.result) throw new McpClientError(`${name} did not send a valid MCP answer.`);
   return answer.result;
 }
 
-/**
- * The whole exchange MCP asks for: initialize, say so, then the one request.
- * A server that keeps sessions names one in its first answer and wants it back
- * with everything after. One clock counts for all of it, bodies included.
- */
-async function request(peer: McpPeer, method: string, params: Record<string, unknown> | undefined, timeoutMs: number) {
-  const session: Session = { peer, timeoutMs, signal: AbortSignal.timeout(timeoutMs), version: MCP_PROTOCOL_VERSION, id: null };
+/** What MCP wants before anything else: initialize, and a word that it worked. */
+async function initialize(session: Session) {
   const { protocolVersion } = await send(session, {
     id: randomUUID(),
     method: "initialize",
     params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "pantry", version: "1.0.0" } },
   });
   // The one before is the same for the little that is used here.
-  if (protocolVersion !== MCP_PROTOCOL_VERSION && protocolVersion !== "2024-11-05") throw new McpClientError(`${peer.name} speaks a version of MCP that Pantry does not know.`);
+  if (protocolVersion !== MCP_PROTOCOL_VERSION && protocolVersion !== "2024-11-05") throw new McpClientError(`${session.peer.name} speaks a version of MCP that Pantry does not know.`);
   session.version = protocolVersion;
   await send(session, { method: "notifications/initialized" });
-  return send(session, { id: randomUUID(), method, ...(params && { params }) });
+  session.open = true;
+}
+
+/** One request in a session, which is opened first when it is not. One that has expired is opened once more. */
+async function request(session: Session, method: string, params?: Record<string, unknown>) {
+  const attempt = async () => {
+    if (!session.open) await initialize(session);
+    return send(session, { id: randomUUID(), method, ...(params && { params }) });
+  };
+  try {
+    return await attempt();
+  } catch (err) {
+    if (!(err instanceof SessionGoneError)) throw err;
+    Object.assign(session, { open: false, version: MCP_PROTOCOL_VERSION, id: null });
+    return attempt();
+  }
+}
+
+/** Tells a server that keeps sessions that this one is over. Whatever comes of it, the result stands. */
+async function endSession(session: Session) {
+  try {
+    const res = await fetch(session.peer.url, {
+      method: "DELETE", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(END_TIMEOUT_MS), headers: headersOf(session),
+    });
+    res.body?.cancel().catch(() => {});
+  } catch {
+    // It will expire there by itself.
+  }
+}
+
+/** Runs `fn` in a session of its own. One clock counts for all that it sends, bodies included. */
+async function withSession<T>(peer: McpPeer, timeoutMs: number, fn: (session: Session) => Promise<T>): Promise<T> {
+  const session: Session = { peer, timeoutMs, signal: AbortSignal.timeout(timeoutMs), open: false, version: MCP_PROTOCOL_VERSION, id: null };
+  try {
+    return await fn(session);
+  } catch (err) {
+    // Gone is gone: there is nothing left to end.
+    if (err instanceof SessionGoneError) session.id = null;
+    throw err;
+  } finally {
+    if (session.id) await endSession(session);
+  }
 }
 
 /**
  * What a message may not repeat: the token, and the address whole and in parts.
  * Cleaned the way the message is, or a value with two spaces in it would never be found. Longest first.
  */
-function privateParts({ url, token }: McpPeer): string[] {
-  const { href, origin, host, pathname, search, searchParams } = new URL(url);
+function privateParts({ name, url, token }: McpPeer): string[] {
+  const { href, origin, host, hostname, pathname, search, searchParams } = new URL(url);
   const rawValues = search.slice(1).split("&").map((pair) => pair.slice(pair.indexOf("=") + 1));
-  const parts = [token, url, href, origin, pathname + search, pathname, ...searchParams.values(), ...rawValues];
-  if (/[.:]/.test(host)) parts.push(host); // A bare name such as "fit" is also just a word.
-  return [...new Set(parts.map((p) => cleanText(p)))].filter((p) => p && p !== "/").sort((a, b) => b.length - a.length);
+  // An IPv6 address also without its brackets.
+  const parts = [token, url, href, origin, host, hostname, hostname.replace(/^\[|\]$/g, ""), pathname + search, pathname, ...searchParams.values(), ...rawValues];
+  return [...new Set(parts.map((p) => cleanText(p)))]
+    // A machine called "fit" is no secret: messages say "Fit" anyway.
+    .filter((p) => p && p !== "/" && p.toLowerCase() !== name.toLowerCase())
+    .sort((a, b) => b.length - a.length);
 }
 
 /** Text from the other side, short and without our own settings in it. */
@@ -157,7 +239,7 @@ function theirWords(peer: McpPeer, text: string): string {
 }
 
 export async function pingMcpServer(peer: McpPeer, { timeoutMs = READ_TIMEOUT_MS } = {}): Promise<void> {
-  await request(peer, "ping", undefined, timeoutMs);
+  await withSession(peer, timeoutMs, (session) => request(session, "ping"));
 }
 
 const ToolResult = z.object({
@@ -167,15 +249,18 @@ const ToolResult = z.object({
 });
 
 /** Calls a tool and returns its result as `schema` reads it. Throws McpClientError for everything that can go wrong. */
-export async function callMcpTool<S extends z.ZodType>(
+export const callMcpTool = <S extends z.ZodType>(
   peer: McpPeer,
   toolName: string,
   args: Record<string, unknown>,
   schema: S,
   { timeoutMs = READ_TIMEOUT_MS } = {},
-): Promise<z.output<S>> {
+): Promise<z.output<S>> => withSession(peer, timeoutMs, (session) => callTool(session, toolName, args, schema));
+
+async function callTool<S extends z.ZodType>(session: Session, toolName: string, args: Record<string, unknown>, schema: S): Promise<z.output<S>> {
+  const { peer } = session;
   const unclear = () => new McpClientError(`${peer.name} sent an answer to ${toolName} that Pantry cannot use.`);
-  const result = ToolResult.safeParse(await request(peer, "tools/call", { name: toolName, arguments: args }, timeoutMs));
+  const result = ToolResult.safeParse(await request(session, "tools/call", { name: toolName, arguments: args }));
   if (!result.success) throw unclear();
   const { isError, structuredContent, content } = result.data;
   const text = content.find((c) => c.type === "text")?.text ?? "";
@@ -236,6 +321,65 @@ const FitTargets = z.object({
 });
 
 export const fetchFitTargets = (peer: McpPeer) => callMcpTool(peer, "get_nutrition_targets", {}, FitTargets);
+
+/** A ping and the targets, in one session: whether Fit answers, and with what. */
+export const testFit = (peer: McpPeer) =>
+  withSession(peer, READ_TIMEOUT_MS, async (session) => {
+    await request(session, "ping");
+    return callTool(session, "get_nutrition_targets", {}, FitTargets);
+  });
+
+/** A whole number within what Fit takes, or nothing. Measured first: rounding would bring in one just outside. */
+function whole(n: unknown, max: number, min = 0): number | undefined {
+  return typeof n === "number" && Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : undefined;
+}
+
+/**
+ * A recipe as the arguments of Fit's save_favorite_meal: all that is known of
+ * it, and nothing that is not. Null without calories and protein, which Fit needs.
+ * `shortened`: some of it was longer than Fit takes.
+ */
+export function fitMealOf(recipe: { id: number; title: string; recipeJson: unknown }) {
+  const data = storedRecipe(recipe.recipeJson);
+  const [kcal, protein] = [numberOrNull(data.nutrition?.calories), numberOrNull(data.nutrition?.proteinG)];
+  if (kcal === null || protein === null) return null;
+
+  let shortened = false;
+  const text = (s: string | undefined, max: number) => {
+    const clean = cleanText(s ?? "");
+    shortened ||= clean.length > max;
+    return cleanText(clean, max);
+  };
+  const upTo = <T>(max: number, list: T[]) => {
+    shortened ||= list.length > max;
+    return list.length > 0 ? list.slice(0, max) : undefined;
+  };
+  const meal = {
+    sourceId: `pantry:${recipe.id}`,
+    title: text(recipe.title, 120),
+    slot: "dinner",
+    dishType: text(data.dishType, 60) || undefined,
+    servings: whole(data.servings, 20, 1),
+    prepMinutes: whole(data.prepMinutes, 600),
+    cookMinutes: whole(data.cookMinutes, 600),
+    description: text(data.adultAppeal, 800) || text(data.kidAppeal, 800) || text(recipe.title, 800),
+    ingredients: upTo(40, (data.ingredients ?? [])
+      .map(({ name, quantity, fromInventory }) => ({ name: text(name, 120), quantity: text(quantity, 60), fromInventory }))
+      .filter((i) => i.name)),
+    stepSections: upTo(8, (data.stepSections ?? []).flatMap(({ title, steps }) => {
+      const known = upTo(20, steps.map((s) => text(s, 400)).filter(Boolean));
+      return known ? [{ title: text(title, 80) || "Steps", steps: known }] : [];
+    })),
+    nutritionBasis: "per_serving",
+    kcal: Math.round(kcal),
+    protein: Math.round(protein),
+    carbsG: whole(data.nutrition?.carbsG, 500),
+    fatG: whole(data.nutrition?.fatG, 500),
+    fiberG: whole(data.nutrition?.fiberG, 500),
+    sodiumMg: whole(data.nutrition?.sodiumMg, 10_000),
+  };
+  return { meal, shortened };
+}
 
 // --- Pantry's own server -------------------------------------------------
 

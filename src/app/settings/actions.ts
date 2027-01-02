@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireSession } from "@/lib/auth";
 import { isValidStoreSlug } from "@/lib/instacart-url";
-import { fetchFitTargets, fitPeer, fitPeerStatus, peerErrorText, pingMcpServer } from "@/lib/mcp-client";
+import { fitPeer, fitPeerStatus, peerErrorText, testFit } from "@/lib/mcp-client";
 import { MAX_OPTIMIZER_STORES } from "@/lib/optimizer";
 import { lockStoreForChange } from "@/lib/store-lock";
 import { withHouseholdScope } from "@/lib/tenant";
@@ -131,8 +131,7 @@ export async function testFitMcpAction(): Promise<StoreActionResult> {
   const peer = fitPeer();
   if (!peer) return fail(fitPeerStatus().hint);
   try {
-    await pingMcpServer(peer);
-    const { dailyCalories, dailyProtein } = await fetchFitTargets(peer);
+    const { dailyCalories, dailyProtein } = await testFit(peer);
     const targets = [
       dailyCalories != null && `${Math.round(dailyCalories).toLocaleString("en-US")} kcal`,
       dailyProtein != null && `${Math.round(dailyProtein).toLocaleString("en-US")} g protein`,

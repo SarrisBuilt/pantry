@@ -6,7 +6,6 @@ import { addCustomApiModel, changeAiPrefs, changeSubscription, removeCustomApiMo
 import { requireSession } from "@/lib/auth";
 import { withHouseholdScope } from "@/lib/tenant";
 import { isDue } from "@/lib/cadence";
-import { cleanText } from "@/lib/clean-text";
 import { startProgress, updateProgress, endProgress, isCancelRequested, acquireBotLock, releaseBotLock } from "@/lib/progress";
 import { scoutPricesForHousehold, PRICE_MAX_AGE_MS } from "@/lib/scout";
 import { botErrorMessage } from "@/lib/bot-errors";
@@ -15,8 +14,8 @@ import { addPantryItem, changeOnHand, stageStore, type StageResult } from "@/lib
 import { startFindMatches, insertLink, clearFindResult, type Suggestions } from "@/lib/find-matches";
 import { parseInstacartProductUrl, productUrlForStore } from "@/lib/instacart-url";
 import { MEAL_PROFILE_DEFAULTS, VERDICTS } from "@/lib/meal-profile";
-import { callMcpTool, fitPeer, fitPeerStatus, peerErrorText, WRITE_TIMEOUT_MS } from "@/lib/mcp-client";
-import { numberOrNull, storedRecipe } from "@/lib/recipe-json";
+import { callMcpTool, fitMealOf, fitPeer, fitPeerStatus, peerErrorText, WRITE_TIMEOUT_MS } from "@/lib/mcp-client";
+import { isFromFit } from "@/lib/recipe-json";
 import { lockStoresForUse } from "@/lib/store-lock";
 import { Prisma } from "@prisma/client";
 
@@ -407,7 +406,7 @@ export async function deleteRecipeAction(formData: FormData) {
   revalidatePath("/recipes/favorites");
 }
 
-/** Save a recipe as a favorite meal in Fit, which counts in single servings. */
+/** Save a recipe as a favorite meal in Fit, with all that Pantry knows of it. */
 export async function sendRecipeToFitAction(_prev: RecipeActionResult | null, formData: FormData): Promise<RecipeActionResult> {
   const { householdId } = await requireSession();
   const recipeId = id.safeParse(formData.get("recipeId"));
@@ -415,26 +414,13 @@ export async function sendRecipeToFitAction(_prev: RecipeActionResult | null, fo
   if (!peer) return { ok: false, message: fitPeerStatus().hint };
   const recipe = recipeId.success && (await withHouseholdScope(householdId, (tx) => tx.recipe.findUnique({ where: { id: recipeId.data } })));
   if (!recipe) return { ok: false, message: "That recipe is gone. Reload the page." };
-  const { nutrition, adultAppeal, ingredients } = storedRecipe(recipe.recipeJson);
-  const [kcal, protein] = [numberOrNull(nutrition?.calories), numberOrNull(nutrition?.proteinG)];
-  if (kcal === null || protein === null) return { ok: false, message: "This recipe has no calories and protein to send." };
-  const description = [adultAppeal, ingredients?.length && `Ingredients: ${ingredients.map((i) => `${i.quantity} ${i.name}`.trim()).join(", ")}.`];
+  // The card has no button for these. A page from before may.
+  if (isFromFit(recipe.recipeJson)) return { ok: false, message: "This recipe came from Fit, so there is nothing to send." };
+  const sending = fitMealOf(recipe);
+  if (!sending) return { ok: false, message: "This recipe has no calories and protein to send." };
   try {
-    await callMcpTool(
-      peer,
-      "save_favorite_meal",
-      {
-        sourceId: `recipe:${recipe.id}`,
-        title: cleanText(recipe.title, 120),
-        description: cleanText(description.filter(Boolean).join(" "), 800) || "From Pantry",
-        kcal: Math.round(kcal),
-        protein: Math.round(protein),
-        nutritionBasis: "per_serving",
-      },
-      z.unknown(),
-      { timeoutMs: WRITE_TIMEOUT_MS },
-    );
-    return { ok: true, message: "Saved in Fit, as one serving." };
+    await callMcpTool(peer, "save_favorite_meal", sending.meal, z.unknown(), { timeoutMs: WRITE_TIMEOUT_MS });
+    return { ok: true, message: sending.shortened ? "Saved in Fit. Some of it was too long for Fit and was cut." : "Saved in Fit." };
   } catch (err) {
     return { ok: false, message: peerErrorText(err) };
   }

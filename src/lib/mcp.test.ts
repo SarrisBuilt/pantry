@@ -390,7 +390,7 @@ test("save_recipe_from_fit saves only what Fit knows, and the same id updates", 
   const [row] = db.recipes;
   assert.deepEqual([row.householdId, row.favorite, row.title], [1, false, "Chicken bowl"]);
   assert.deepEqual(row.recipeJson, {
-    title: "Chicken bowl", dishType: "Dinner", servings: 1, prepMinutes: 15, cookMinutes: 15,
+    title: "Chicken bowl", dishType: "Dinner",
     ingredients: [{ name: "Rice", quantity: "1 cup", fromInventory: true }, { name: "Chicken", quantity: "", fromInventory: false }, { name: "Salt", quantity: "", fromInventory: true }],
     stepSections: [{ title: "Make it", steps: ["Grill the chicken. Serve on rice."] }],
     adultAppeal: "Grill the chicken. Serve on rice.",
@@ -406,12 +406,67 @@ test("save_recipe_from_fit saves only what Fit knows, and the same id updates", 
   assert.equal((await call("save_recipe_from_fit", { ...MEAL, sourceId: "fav-10" })).created, true);
 });
 
+const STEPS = [{ title: "Prep", steps: ["Rinse the rice.", "Slice the chicken."] }, { title: "Cook", steps: ["Grill it."] }];
+const RICH_MEAL = {
+  ...MEAL, dishType: " Rice\nBowls ", servings: 4, prepMinutes: 0, cookMinutes: 25, stepSections: STEPS,
+  carbsG: 61.5, fatG: 18.2, fiberG: 0, sodiumMg: 710.4,
+};
+
+test("save_recipe_from_fit keeps a whole recipe whole, however often it comes", async () => {
+  const { id } = await call("save_recipe_from_fit", RICH_MEAL);
+  const [row] = db.recipes;
+  const whole = {
+    title: "Chicken bowl", dishType: "Rice Bowls", servings: 4, prepMinutes: 0, cookMinutes: 25,
+    ingredients: [{ name: "Rice", quantity: "1 cup", fromInventory: false }, { name: "Chicken", quantity: "", fromInventory: false }, { name: "Salt", quantity: "", fromInventory: true }],
+    stepSections: STEPS,
+    adultAppeal: "Grill the chicken. Serve on rice.",
+    nutrition: { calories: 640, proteinG: 53, carbsG: 62, fatG: 18, fiberG: 0, sodiumMg: 710 },
+    source: { app: "fit", id: "fav-9" },
+  };
+  assert.deepEqual(row.recipeJson, whole);
+
+  const madeAt = new Date(0);
+  Object.assign(row, { favorite: true, madeAt, verdict: "LIKED" });
+  assert.deepEqual(await call("save_recipe_from_fit", RICH_MEAL), { id, title: "Chicken bowl", created: false });
+  await call("save_recipe_from_fit", { ...RICH_MEAL, cookMinutes: 30 });
+  assert.equal(db.recipes.length, 1);
+  assert.deepEqual(row.recipeJson, { ...whole, cookMinutes: 30 });
+  assert.deepEqual([row.favorite, row.madeAt, row.verdict], [true, madeAt, "LIKED"]);
+  assert.deepEqual([...new Set(g.scopes)], [1]);
+});
+
+test("save_recipe_from_fit: what the smallest call leaves out is not made up", async () => {
+  const { sourceId, title, description, kcal, proteinG } = MEAL;
+  for (const extra of [{}, { stepSections: [] }]) {
+    await call("save_recipe_from_fit", { sourceId, title, description, kcal, proteinG, ...extra });
+    const text = "Grill the chicken. Serve on rice.";
+    assert.deepEqual(db.recipes.map((r) => r.recipeJson), [{
+      title, dishType: "Fit meal", ingredients: [], stepSections: [{ title: "Make it", steps: [text] }], adultAppeal: text,
+      nutrition: { calories: 640, proteinG: 53 }, source: { app: "fit", id: "fav-9" },
+    }]);
+  }
+});
+
+test("save_recipe_from_fit refuses what is out of range, and saves nothing", async () => {
+  const sections = (n: number, steps: string[]) => Array.from({ length: n }, () => ({ title: "Cook", steps }));
+  for (const bad of [
+    { dishType: "x".repeat(61) }, { dishType: " " }, { servings: 0 }, { servings: 21 }, { servings: 2.5 }, { prepMinutes: -1 }, { cookMinutes: 601 }, { cookMinutes: 1.5 },
+    { carbsG: 501 }, { fatG: -1 }, { fiberG: "3" }, { sodiumMg: 10_001 },
+    { stepSections: sections(9, ["Stir."]) }, { stepSections: sections(1, []) }, { stepSections: sections(1, Array(21).fill("Stir.")) },
+    { stepSections: sections(1, ["x".repeat(401)]) }, { stepSections: sections(1, [" "]) }, { stepSections: [{ title: "x".repeat(81), steps: ["Stir."] }] },
+  ]) {
+    await assert.rejects(call("save_recipe_from_fit", { ...RICH_MEAL, ...bad }), undefined, JSON.stringify(bad).slice(0, 80));
+  }
+  assert.equal(db.recipes.length, 0);
+});
+
 test("list_pantry_recipes: per serving, and null for what nobody knows", async () => {
   await call("save_recipe_from_fit", MEAL);
   db.recipes.push({ id: 5, title: "Old", recipeJson: {}, favorite: true, verdict: "MEH", madeAt: new Date(0), createdAt: new Date(0) });
   const { recipes } = await call("list_pantry_recipes", {}, READ);
   assert.deepEqual(recipes.map((r: Row) => r.title), ["Chicken bowl", "Old"]);
-  const { calories, proteinG, carbsG, fatG, nutritionBasis, source, madeAt } = recipes[0];
+  const { calories, proteinG, carbsG, fatG, nutritionBasis, source, madeAt, prepMinutes, cookMinutes, servings: portions } = recipes[0];
+  assert.deepEqual([prepMinutes, cookMinutes, portions], [null, null, null], "Fit did not say");
   assert.deepEqual([calories, proteinG, carbsG, fatG, nutritionBasis, source, madeAt], [640, 53, null, null, "per_serving", { app: "fit", id: "fav-9" }, null]);
   const { servings, ingredients, verdict, ...old } = recipes[1];
   assert.deepEqual([servings, ingredients, verdict, old.source, old.madeAt], [null, [], "MEH", null, "1970-01-01T00:00:00.000Z"]);
@@ -461,8 +516,9 @@ test("the client opens a session the way MCP asks, and keeps to it", async () =>
   const seen: unknown[][] = [];
   let sessions: (string | null)[] = [], ready = new Set<string>(), version = "2025-03-26";
   const url = await serve((req, res, body) => {
-    const { id, method, params } = JSON.parse(body);
     const session = req.headers["mcp-session-id"] as string | undefined;
+    if (req.method === "DELETE") { seen.push(["DELETE", session, req.headers.authorization]); return res.writeHead(200).end(); }
+    const { id, method, params } = JSON.parse(body);
     seen.push([method, session, req.headers["mcp-protocol-version"]]);
     const result = (r: unknown) => res.setHeader("Content-Type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id, result: r }));
     if (method === "initialize") {
@@ -480,8 +536,8 @@ test("the client opens a session the way MCP asks, and keeps to it", async () =>
   assert.deepEqual(await callMcpTool(peerAt(url), "t", {}, z.object({ n: z.number() })), { n: 1 });
   const V = "2025-03-26";
   assert.deepEqual(seen, [
-    ["initialize", undefined, V], ["notifications/initialized", "s-1", V], ["ping", "s-1", V],
-    ["initialize", undefined, V], ["notifications/initialized", "s-2", V], ["tools/call", "s-2", V],
+    ["initialize", undefined, V], ["notifications/initialized", "s-1", V], ["ping", "s-1", V], ["DELETE", "s-1", `Bearer ${SECRET}`],
+    ["initialize", undefined, V], ["notifications/initialized", "s-2", V], ["tools/call", "s-2", V], ["DELETE", "s-2", `Bearer ${SECRET}`],
   ]);
 
   // Without sessions nothing is sent back, and the version is the one agreed on.
@@ -500,6 +556,132 @@ test("one clock counts for the whole exchange", async () => {
     res.setHeader("Content-Type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id, result: method === "initialize" ? HELLO : {} }));
   });
   assert.equal(await failure(pingMcpServer(peerAt(url), { timeoutMs: 400 })), "Peer did not answer within 0.4 seconds.");
+});
+
+/** A server that keeps sessions. `play` may answer a message itself; `seen` is "method session" for each one. */
+async function serveSessions(play: (m: Row, res: ServerResponse, session: string | undefined) => boolean | void = () => {}, onDelete = (res: ServerResponse): unknown => res.writeHead(200).end()) {
+  const seen: string[] = [];
+  let n = 0;
+  const url = await serve((req, res, body) => {
+    const session = req.headers["mcp-session-id"] as string | undefined;
+    if (req.method === "DELETE") {
+      seen.push(`DELETE ${session} ${req.headers.authorization}`);
+      return onDelete(res);
+    }
+    const message = JSON.parse(body);
+    seen.push(`${message.method} ${session ?? "-"}`);
+    if (play(message, res, session)) return;
+    if (message.id === undefined) return res.writeHead(202).end();
+    if (message.method === "initialize") res.setHeader("Mcp-Session-Id", `s${++n}`);
+    const result = message.method === "initialize" ? HELLO : message.method === "ping" ? {} : { content: [], structuredContent: message.params.name === "get_nutrition_targets" ? TARGETS : { n: 1 } };
+    res.setHeader("Content-Type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+  });
+  return { url, seen };
+}
+const BYE = (session: string, token = SECRET) => `DELETE ${session} Bearer ${token}`;
+const N = z.object({ n: z.number() });
+
+test("a session that expired is opened again once, and a missing server is not", async () => {
+  const gone = (res: ServerResponse) => { res.writeHead(404).end(); return true; };
+  let expired = new Set(["s1"]);
+  const { url, seen } = await serveSessions((m, res, session) => m.method === "tools/call" && expired.has(session!) && gone(res));
+  assert.deepEqual(await callMcpTool(peerAt(url), "t", {}, N), { n: 1 });
+  assert.deepEqual(seen, [
+    "initialize -", "notifications/initialized s1", "tools/call s1",
+    "initialize -", "notifications/initialized s2", "tools/call s2", BYE("s2"),
+  ]);
+  // Once, and not for as long as it goes on.
+  expired = new Set(["s3", "s4"]);
+  seen.length = 0;
+  assert.equal(await failure(callMcpTool(peerAt(url), "t", {}, N)), "Peer ended the session before it answered.");
+  assert.deepEqual(seen.filter((s) => s.startsWith("tools/call")), ["tools/call s3", "tools/call s4"]);
+  assert.ok(!seen.some((s) => s.startsWith("DELETE")), "what is gone is not ended");
+
+  const none = await serveSessions((m, res) => m.method === "initialize" && gone(res));
+  assert.equal(await failure(pingMcpServer(peerAt(none.url))), "Peer has no MCP server at that address.");
+  assert.deepEqual(none.seen, ["initialize -"]);
+  // Without a session there is nothing to renew either.
+  const plain = await serve((_req, res, body) => {
+    const { id, method } = JSON.parse(body);
+    if (method === "ping") return res.writeHead(404).end();
+    return id === undefined ? res.writeHead(202).end() : res.setHeader("Content-Type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id, result: HELLO }));
+  });
+  assert.equal(await failure(pingMcpServer(peerAt(plain))), "Peer has no MCP server at that address.");
+});
+
+test("a new session does not get new time", async () => {
+  const { url } = await serveSessions((m, res, session) => {
+    if (m.method !== "ping") return;
+    if (session === "s1") setTimeout(() => res.writeHead(404).end(), 200);
+    return true; // and s2 is never answered
+  });
+  const start = Date.now();
+  assert.equal(await failure(pingMcpServer(peerAt(url), { timeoutMs: 400 })), "Peer did not answer within 0.4 seconds.");
+  assert.ok(Date.now() - start < 590, "200 ms were spent already");
+});
+
+test("a session is ended after success and after failure, and that changes neither", async () => {
+  const no = (m: Row, res: ServerResponse) => {
+    if (m.params?.name !== "bad") return;
+    res.setHeader("Content-Type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: "Unknown tool." } }));
+    return true;
+  };
+  for (const onDelete of [200, 405, 404, 500].map((status) => (res: ServerResponse) => res.writeHead(status).end()).concat((res) => res.destroy() as never)) {
+    const { url, seen } = await serveSessions(no, onDelete);
+    assert.deepEqual(await callMcpTool(peerAt(url), "t", {}, N), { n: 1 });
+    assert.equal(await failure(callMcpTool(peerAt(url), "bad", {}, N)), "Peer said no: Unknown tool.");
+    assert.deepEqual(seen.filter((s) => s.startsWith("DELETE")), [BYE("s1"), BYE("s2")]);
+  }
+  // One that never answers the goodbye holds nobody up for long.
+  const { url } = await serveSessions(no, () => {});
+  const start = Date.now();
+  assert.deepEqual(await callMcpTool(peerAt(url), "t", {}, N), { n: 1 });
+  assert.ok(Date.now() - start < 3000);
+});
+
+test("the test in Settings does it all in one session", async () => {
+  const { url, seen } = await serveSessions();
+  Object.assign(process.env, { FIT_MCP_URL: url, FIT_MCP_TOKEN: "fit-token" });
+  assert.deepEqual(await testFitMcpAction(), { ok: true, message: "Connected · 2,200 kcal / 190 g protein" });
+  assert.deepEqual(seen, ["initialize -", "notifications/initialized s1", "ping s1", "tools/call s1", BYE("s1", "fit-token")]);
+});
+
+test("an event stream is read as it comes, and left once the answer is there", async () => {
+  let closed = 0, write: (res: ServerResponse, answer: string) => unknown = () => {};
+  const url = await serve((_req, res, body) => {
+    const { id, method } = JSON.parse(body);
+    if (id === undefined) return res.writeHead(202).end();
+    res.on("close", () => closed++);
+    res.setHeader("Content-Type", "text/event-stream");
+    write(res, JSON.stringify({ jsonrpc: "2.0", id, result: method === "initialize" ? HELLO : { content: [], structuredContent: { n: 1, word: "é" } } }));
+  });
+  const halves = (s: string) => [s.slice(0, s.indexOf(",") + 1), s.slice(s.indexOf(",") + 1)];
+  const noise = 'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\n\ndata: not json\n\ndata: {"jsonrpc":"2.0","id":"other","result":{}}\n\n';
+  const slowly = async (res: ServerResponse, bytes: Buffer) => { for (let i = 0; i < bytes.length; i += 1) { res.write(bytes.subarray(i, i + 1)); if (i % 16 === 0) await new Promise((r) => setImmediate(r)); } };
+  // None of these ever ends the stream.
+  const ways: Record<string, typeof write> = {
+    "\\n": (res, a) => res.write(`: hi\n\n${noise}id: 1\nevent: message\ndata: ${a}\n\n`),
+    "\\r\\n": (res, a) => res.write(`: hi\r\n\r\ndata: ${a}\r\n\r\n`),
+    "\\r": (res, a) => res.write(`data:${a}\r\r`),
+    "several data lines": (res, a) => res.write(`data: ${halves(a).join("\ndata: ")}\n\n`),
+    "a batch": (res, a) => res.write(`data: [{"jsonrpc":"2.0","method":"x"},${a}]\n\n`),
+    "byte by byte": (res, a) => slowly(res, Buffer.from(`${noise}data: ${halves(a).join("\r\ndata: ")}\r\n\r\n`)),
+  };
+  for (const [name, way] of Object.entries(ways)) {
+    write = way;
+    closed = 0;
+    assert.deepEqual(await callMcpTool(peerAt(url), "t", {}, z.object({ n: z.number(), word: z.string() }), { timeoutMs: 3000 }), { n: 1, word: "é" }, name);
+    for (let i = 0; i < 100 && closed < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(closed, 2, `${name}: both streams were closed`);
+  }
+  // Ended without the blank line after the event.
+  write = (res, a) => res.end(`data: ${a}`);
+  await pingMcpServer(peerAt(url));
+  // An answer that never comes still runs into the clock, and a flood into the limit.
+  write = (res) => res.write(noise);
+  assert.equal(await failure(pingMcpServer(peerAt(url), { timeoutMs: 200 })), "Peer did not answer within 0.2 seconds.");
+  write = (res) => { const more = () => { while (!res.destroyed) if (!res.write(`: ${"x".repeat(65536)}\n\n`)) return res.once("drain", more); }; more(); };
+  assert.match(await failure(pingMcpServer(peerAt(url))), /more than 256 KiB/);
 });
 
 test("what the other side says is shown without our token or address, whole or in parts", async () => {
@@ -537,6 +719,32 @@ test("what the other side says is shown without our token or address, whole or i
   process.env.FIT_MCP_URL = `${base}?k=d`;
   text = `bad ${token}`;
   assert.equal(await leak(), "Fit said no: ba[hidden] [hidden]");
+});
+
+test("the name of the machine is hidden too, with its port and without", async () => {
+  const realFetch = globalThis.fetch;
+  let text = "";
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    const { id, method } = JSON.parse(String(init.body));
+    return id === undefined ? new Response(null, { status: 202 }) : Response.json({ jsonrpc: "2.0", id, result: method === "initialize" ? HELLO : { isError: true, content: [{ type: "text", text }] } });
+  }) as typeof fetch;
+  try {
+    for (const [url, parts] of [
+      ["https://fit.example.test:7443/api/mcp", ["fit.example.test", "FIT.example.test", "fit.example.test:7443", "https://fit.example.test:7443", "https://fit.example.test:7443/api/mcp"]],
+      ["http://kitchen:3009/api/mcp", ["kitchen", "kitchen:3009"]],
+      ["http://[fd00::1]:3009/api/mcp", ["fd00::1", "[fd00::1]", "[fd00::1]:3009"]],
+    ] as const) {
+      for (const part of parts) {
+        text = `no route to ${part} today`;
+        assert.equal(await failure(callMcpTool(peerAt(url), "t", {}, N)), "Peer said no: no route to [hidden] today", part);
+      }
+    }
+    // A machine with the same name as the app: that word is in the message anyway.
+    text = "Fit is busy";
+    assert.equal(await failure(callMcpTool({ name: "Fit", url: "http://fit/api/mcp", token: SECRET }, "t", {}, N)), "Fit said no: Fit is busy");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("the client follows no redirect, waits only so long and reads only so much", async () => {
@@ -689,12 +897,12 @@ test("recipes use Fit's targets, and do without when Fit is not there", async ()
 const plainText = (html: string) => html.replace(/<script[\s\S]*?<\/script>/g, "").replace(/<[^>]+>/g, " ").replaceAll("&amp;", "&").replaceAll("&#x27;", "'").replace(/\s+/g, " ").trim();
 const send = (recipeId: unknown) => { const f = new FormData(); f.set("recipeId", String(recipeId)); return sendRecipeToFitAction(null, f); };
 
-test("Send to Fit sends one serving, and says how it went", async () => {
+test("Send to Fit sends the recipe, and says how it went", async () => {
   db.recipes.push({ id: 4, title: "Rice bowl", recipeJson: { ...generated, ingredients: [{ name: "Rice", quantity: "1 cup", fromInventory: true }] } }, { id: 5, title: "Old", recipeJson: {} });
   assert.match((await send(4)).message, /^Set FIT_MCP_URL/);
   const calls = await serveFit();
-  assert.deepEqual(await send(4), { ok: true, message: "Saved in Fit, as one serving." });
-  assert.deepEqual(calls[0], { auth: "Bearer fit-token", name: "save_favorite_meal", arguments: { sourceId: "recipe:4", title: "Rice bowl", description: "Good Ingredients: 1 cup Rice.", kcal: 500, protein: 20, nutritionBasis: "per_serving" } });
+  assert.deepEqual(await send(4), { ok: true, message: "Saved in Fit." });
+  assert.deepEqual([calls[0].auth, calls[0].name], ["Bearer fit-token", "save_favorite_meal"]);
   assert.match((await send(5)).message, /no calories and protein/);
   assert.match((await send(99)).message, /is gone/);
   assert.match((await send("x")).message, /is gone/);
@@ -705,6 +913,50 @@ test("Send to Fit sends one serving, and says how it went", async () => {
   assert.deepEqual(await send(4), { ok: false, message: "Fit said no: Tool is not permitted for this token." });
   g.signedOut = true;
   await assert.rejects(send(4), /login/);
+});
+
+test("Send to Fit forwards all that is known, and nothing that is not", async () => {
+  const calls = await serveFit();
+  const sent = async (recipeJson: Row, title = "Rice bowl") => {
+    db.recipes[0] = { id: 4, title, recipeJson };
+    const { ok, message } = await send(4);
+    assert.ok(ok, message);
+    return { message, args: calls.at(-1)!.arguments as Row };
+  };
+  const ingredients = [{ name: "Rice", quantity: "1 cup", fromInventory: true }, { name: "Soy", quantity: "", fromInventory: false }];
+  const all = { ...generated, cookMinutes: 0, ingredients, stepSections: STEPS };
+  assert.deepEqual((await sent(all)).args, {
+    sourceId: "pantry:4", title: "Rice bowl", slot: "dinner", dishType: "Bowls", servings: 5, prepMinutes: 5, cookMinutes: 0, description: "Good",
+    ingredients, stepSections: STEPS, nutritionBasis: "per_serving", kcal: 500, protein: 20, carbsG: 60, fatG: 10, fiberG: 5, sodiumMg: 300,
+  });
+  // Unknown, null, empty or past what Fit takes: left out.
+  const least = { sourceId: "pantry:4", title: "Rice bowl", slot: "dinner", description: "Rice bowl", nutritionBasis: "per_serving", kcal: 500, protein: 20 };
+  const nutrition = { calories: 499.6, proteinG: 20 };
+  assert.deepEqual((await sent({ nutrition })).args, least);
+  assert.deepEqual((await sent({
+    dishType: " ", servings: 0, prepMinutes: null, cookMinutes: 601, ingredients: [], adultAppeal: "\u200b", kidAppeal: "",
+    stepSections: [{ title: "Cook", steps: [" "] }], nutrition: { ...nutrition, carbsG: null, fatG: 501, fiberG: -1, sodiumMg: NaN },
+  })).args, least);
+  assert.equal((await sent({ nutrition, kidAppeal: "Fun" })).args.description, "Fun");
+  // Just outside is outside, and rounding does not bring it in.
+  assert.deepEqual((await sent({ servings: 0.6, prepMinutes: -0.1, cookMinutes: 600.4, nutrition: { ...nutrition, carbsG: -0.1 } })).args, least);
+  assert.deepEqual((await sent({ servings: 2.6, nutrition: { ...nutrition, carbsG: 42.4 } })).args, { ...least, servings: 3, carbsG: 42 });
+
+  // Too long for Fit: cut to what it takes, and said.
+  const { message, args } = await sent({ ...all, stepSections: [{ title: "Cook", steps: ["x".repeat(401), ...Array(20).fill("Stir.")] }] });
+  assert.equal(message, "Saved in Fit. Some of it was too long for Fit and was cut.");
+  assert.deepEqual([args.stepSections[0].steps.length, args.stepSections[0].steps[0].length], [20, 400]);
+
+  // What Pantry sends is within what its own tool, the same the other way round, takes.
+  const { sourceId, protein, ...rest } = args;
+  assert.equal((await call("save_recipe_from_fit", { ...rest, sourceId, proteinG: protein })).created, true);
+});
+
+test("a recipe from Fit is not sent back there", async () => {
+  await call("save_recipe_from_fit", RICH_MEAL);
+  const calls = await serveFit();
+  assert.deepEqual(await send(db.recipes[0].id), { ok: false, message: "This recipe came from Fit, so there is nothing to send." });
+  assert.equal(calls.length, 0);
 });
 
 test("Test connection asks for real", async () => {
@@ -726,7 +978,20 @@ test("a recipe card shows only known nutrition, and Fit only where it belongs", 
   assert.match(fromFit, /From Fit/);
   assert.match(fromFit, /640 cal 53g protein|cal 640 protein 53g/);
   assert.doesNotMatch(fromFit, /undefined|null|NaN|carbs|sodium/);
-  assert.match(fromFit, /Send to Fit/);
+  assert.doesNotMatch(fromFit, /\bmin\b|serves/, "nor how long it takes and for how many");
+  assert.doesNotMatch(fromFit, /Send to Fit/, "it is there already");
+  await call("save_recipe_from_fit", { ...RICH_MEAL, sourceId: "fav-10" });
+  const rich = html(db.recipes[1], true);
+  assert.match(rich, /0 min prep · 25 min cook serves 4 From Fit/);
+  assert.match(rich, /62g .*18g .*0g .*710mg .*Prep .*Rinse the rice\. .*Cook .*Grill it\./);
+  assert.doesNotMatch(rich, /Send to Fit/);
+
+  const timed = (recipeJson: Row) => html({ id: 1, title: "X", recipeJson, favorite: false }, true);
+  assert.match(timed({ prepMinutes: 20 }), /^X 20 min prep Cooking/);
+  assert.match(timed({ prepMinutes: null, cookMinutes: 10 }), /^X 10 min cook Cooking/);
+  for (const none of [{}, { prepMinutes: null }, { prepMinutes: 0, cookMinutes: 0 }]) assert.doesNotMatch(timed(none), /\bmin\b/);
+
+  assert.match(html({ id: 1, title: "Rice bowl", recipeJson: generated, favorite: false }, true), /5 min prep · 10 min cook serves 5 .*Send to Fit/);
   const own = html({ id: 1, title: "Rice bowl", recipeJson: generated, favorite: false }, false);
   assert.match(own, /carbs/);
   assert.doesNotMatch(own, /Fit/);

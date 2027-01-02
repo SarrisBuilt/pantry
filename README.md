@@ -244,7 +244,7 @@ Set a token, made with `openssl rand -hex 32`, and restart. The server is at `/a
 | `get_pantry_inventory` | no | What is on hand, what is needed, and who the household cooks for. |
 | `list_pantry_recipes` | no | Up to 30 recipes, with nutrition per serving. |
 | `add_to_grocery_list` | yes | Marks up to 15 items as needed. Never changes an on-hand count, and asking twice changes nothing. |
-| `save_recipe_from_fit` | yes | Saves a meal as a recipe. The same `sourceId` updates it instead of adding another. |
+| `save_recipe_from_fit` | yes | Saves a meal as a recipe: ingredients, steps, times, servings and nutrition, each only when the caller knows it. The same `sourceId` replaces it instead of adding another, and keeps its favorite and rating. |
 
 No tool opens the browser, fills a cart or orders anything. Most MCP clients take a config like this:
 
@@ -267,7 +267,7 @@ A browser page may call it only from your `APP_URL` or from this machine. Use HT
 Set `FIT_MCP_URL` (Fit's address ending in `/api/mcp`) and `FIT_MCP_TOKEN` (the `MCP_SECRET` of that Fit), then press **Test connection** in **Stores & settings**.
 
 - New recipe batches aim each adult serving at Fit's dinner calories and protein. Your household's allergies, dietary rules and kids come first. Fit's targets, dietary notes and training goal go to your AI provider with the rest of the recipe request.
-- Each recipe gets a **Send to Fit** button, which saves one serving of it as a favorite meal there.
+- Each recipe of Pantry's own gets a **Send to Fit** button, which saves it as a favorite meal there: ingredients, steps, times, servings, and nutrition per serving. A Fit version that does not know some of these leaves them out.
 - When Fit does not answer, recipes are made without it and the page says so.
 - Recipes saved from Fit carry a **From Fit** badge and stay when a new batch replaces the suggestions.
 

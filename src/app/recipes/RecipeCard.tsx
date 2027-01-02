@@ -13,7 +13,10 @@ export function RecipeCard({ r, kids, fit }: { r: Recipe; kids: number; fit: boo
   const ingredients = data.ingredients ?? [];
   const sections = data.stepSections ?? [];
   const n = data.nutrition;
-  // Only what is known: a meal from Fit has calories and protein and no more.
+  const fromFit = isFromFit(data);
+  // Only what is known. A meal from Fit may come without times, or with calories and protein and no more.
+  const times = ([["prep", data.prepMinutes], ["cook", data.cookMinutes]] as const)
+    .flatMap(([label, minutes]) => (numberOrNull(minutes) === null ? [] : [`${minutes} min ${label}`]));
   const facts = ([["calories", "", "cal"], ["proteinG", "g", "protein"], ["carbsG", "g", "carbs"], ["fatG", "g", "fat"], ["fiberG", "g", "fiber"], ["sodiumMg", "mg", "sodium"]] as const)
     .flatMap(([key, unit, label]) => {
       const value = numberOrNull(n?.[key]);
@@ -24,17 +27,19 @@ export function RecipeCard({ r, kids, fit }: { r: Recipe; kids: number; fit: boo
     <article className="surface-card p-4 sm:p-5">
       <h3 className="text-lg font-semibold leading-snug tracking-tight wrap-anywhere">{r.title}</h3>
       <div className="mt-2 flex flex-wrap gap-1.5">
-        <span className="badge">
-          <Clock className="size-3 shrink-0" />
-          {`${data.prepMinutes ?? 0} min prep · ${data.cookMinutes ?? 0} min cook`}
-        </span>
+        {Boolean(data.prepMinutes || data.cookMinutes) && (
+          <span className="badge">
+            <Clock className="size-3 shrink-0" />
+            {times.join(" · ")}
+          </span>
+        )}
         {data.servings != null && (
           <span className="badge">
             <Users className="size-3 shrink-0" />
             serves {data.servings}
           </span>
         )}
-        {isFromFit(data) && (
+        {fromFit && (
           <span className="badge border-info-line bg-info-lo text-info">
             <Dumbbell className="size-3 shrink-0" />
             From Fit
@@ -142,7 +147,8 @@ export function RecipeCard({ r, kids, fit }: { r: Recipe; kids: number; fit: boo
           </select>
           <button className="btn btn-sm btn-secondary">Made it</button>
         </form>
-        {fit && <SendToFitButton recipeId={r.id} />}
+        {/* Not for a recipe from Fit: it has it. */}
+        {fit && !fromFit && <SendToFitButton recipeId={r.id} />}
         <form action={deleteRecipeAction} className="ml-auto">
           <input type="hidden" name="recipeId" value={r.id} />
           <button aria-label="Delete recipe" title="Delete recipe" className="btn btn-sm btn-ghost px-2.5 text-text-3 hover:text-bad">

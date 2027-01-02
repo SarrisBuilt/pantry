@@ -33,6 +33,10 @@ const lock = (tx: Tx, space: number) => tx.$executeRawUnsafe(`SELECT pg_advisory
 /** Text that is cleaned first and measured after. */
 const line = (max: number, min = 1) => z.string().overwrite((s) => cleanText(s)).min(min).max(max);
 const key = (name: string) => cleanText(name).toLowerCase();
+/** An amount in one serving, kept as a whole number. */
+const amount = (max: number) => z.number().min(0).max(max).overwrite((n) => Math.round(n));
+/** Without what nobody said: a 0 or a guess in its place would be a claim. */
+const known = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 
 const getInventory = defineTool({
   name: "get_pantry_inventory",
@@ -148,18 +152,25 @@ const addToGroceryList = defineTool({
 const saveRecipeFromFit = defineTool({
   name: "save_recipe_from_fit",
   description:
-    "Save a meal from Fit as a Pantry recipe. kcal and proteinG are for one serving. Saving the same sourceId again updates " +
-    "the recipe and keeps its favorite and rating.",
+    "Save a meal from Fit as a Pantry recipe. Nutrition is for one serving. Leave out what you do not know. Saving the same " +
+    "sourceId again replaces the recipe with what is sent, and keeps its favorite, its rating and when it was made.",
   readOnly: false,
   input: z.object({
     sourceId: line(100).describe("The meal's own id in Fit"),
     title: line(120),
     slot: z.enum(["breakfast", "lunch", "dinner", "snack"]).optional(),
-    description: line(800).describe("What it is and how to make it"),
-    servings: z.number().int().min(1).max(20).default(1),
+    dishType: line(60).optional().describe('Short category such as "Pasta". Left out: the slot'),
+    description: line(800).describe("What it is. Without stepSections, also how to make it"),
+    servings: z.number().int().min(1).max(20).optional().describe("How many the ingredients are for"),
+    prepMinutes: z.number().int().min(0).max(600).optional(),
+    cookMinutes: z.number().int().min(0).max(600).optional().describe("0: nothing to cook"),
     nutritionBasis: z.literal("per_serving").default("per_serving"),
-    kcal: z.number().min(0).max(5000),
-    proteinG: z.number().min(0).max(500),
+    kcal: amount(5000),
+    proteinG: amount(500),
+    carbsG: amount(500).optional(),
+    fatG: amount(500).optional(),
+    fiberG: amount(500).optional(),
+    sodiumMg: amount(10_000).optional(),
     ingredients: z
       .array(
         z.object({
@@ -170,6 +181,11 @@ const saveRecipeFromFit = defineTool({
       )
       .max(40)
       .default([]),
+    stepSections: z
+      .array(z.object({ title: line(80), steps: z.array(line(400)).min(1).max(20) }))
+      .max(8)
+      .optional()
+      .describe('How to make it, in sections like "Prep" and "Cook"'),
   }),
   run: (meal) =>
     inHousehold(async (tx) => {
@@ -178,19 +194,18 @@ const saveRecipeFromFit = defineTool({
         ? new Set((await tx.item.findMany({ where: { onHand: { gt: 0 } }, select: { name: true } })).map((i) => key(i.name)))
         : new Set<string>();
       const source = { app: "fit", id: meal.sourceId };
-      const recipe = {
+      const recipe = known({
         title: meal.title,
-        dishType: meal.slot ? meal.slot[0].toUpperCase() + meal.slot.slice(1) : "Fit meal",
+        dishType: meal.dishType ?? (meal.slot ? meal.slot[0].toUpperCase() + meal.slot.slice(1) : "Fit meal"),
         servings: meal.servings,
-        prepMinutes: 15,
-        cookMinutes: 15,
+        prepMinutes: meal.prepMinutes,
+        cookMinutes: meal.cookMinutes,
         ingredients: meal.ingredients.map(({ name, quantity, fromInventory }) => ({ name, quantity, fromInventory: fromInventory ?? stocked.has(key(name)) })),
-        stepSections: [{ title: "Make it", steps: [meal.description] }],
+        stepSections: meal.stepSections?.length ? meal.stepSections : [{ title: "Make it", steps: [meal.description] }],
         adultAppeal: meal.description,
-        // Fit knows these two. The others stay out, since a 0 would be a claim.
-        nutrition: { calories: Math.round(meal.kcal), proteinG: Math.round(meal.proteinG) },
+        nutrition: known({ calories: meal.kcal, proteinG: meal.proteinG, carbsG: meal.carbsG, fatG: meal.fatG, fiberG: meal.fiberG, sodiumMg: meal.sodiumMg }),
         source,
-      } satisfies StoredRecipe;
+      } satisfies StoredRecipe);
 
       const data = { title: meal.title, recipeJson: recipe };
       const saved = await tx.recipe.findFirst({
