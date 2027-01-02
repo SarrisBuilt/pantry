@@ -243,14 +243,14 @@ test("a batch is answered in order, without a word on its notifications", async 
   assert.equal(db.items.length, 0);
 });
 
-test("a body over 64 KiB is dropped while it is still coming in", async () => {
+test("a body over 256 KiB is dropped while it is still coming in", async () => {
   let sent = 0;
   const endless = new ReadableStream({ pull(c) { sent += 16384; c.enqueue(new Uint8Array(16384).fill(32)); } });
   assert.equal((await post(null, { body: endless })).status, 413);
-  assert.ok(sent <= 65536 + 3 * 16384, `read ${sent} bytes`);
+  assert.ok(sent <= 262144 + 3 * 16384, `read ${sent} bytes`);
   const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" });
-  assert.equal((await post(null, { body: message.padEnd(65536) })).status, 200, "exactly the limit");
-  assert.equal((await post(null, { body: message.padEnd(65537) })).status, 413);
+  assert.equal((await post(null, { body: message.padEnd(262144) })).status, 200, "exactly the limit");
+  assert.equal((await post(null, { body: message.padEnd(262145) })).status, 413);
 });
 
 // --- Who may call what -----------------------------------------------------
@@ -458,6 +458,35 @@ test("save_recipe_from_fit refuses what is out of range, and saves nothing", asy
     await assert.rejects(call("save_recipe_from_fit", { ...RICH_MEAL, ...bad }), undefined, JSON.stringify(bad).slice(0, 80));
   }
   assert.equal(db.recipes.length, 0);
+});
+
+test("the largest recipe the schema takes fits in one request, and arrives whole", async () => {
+  // Every text at its full length, and no two alike.
+  let n = 0;
+  for (const [fill, least] of [["x", 75_000], ["€", 219_000]] as const) {
+    const text = (max: number) => `${++n} `.padEnd(max, fill);
+    const meal = {
+      sourceId: text(100), title: text(120), slot: "breakfast", dishType: text(60), description: text(800), servings: 20, prepMinutes: 600, cookMinutes: 600,
+      nutritionBasis: "per_serving", kcal: 5000, proteinG: 500, carbsG: 500, fatG: 500, fiberG: 500, sodiumMg: 10_000,
+      ingredients: Array.from({ length: 40 }, () => ({ name: text(120), quantity: text(60), fromInventory: false })),
+      stepSections: Array.from({ length: 8 }, () => ({ title: text(80), steps: Array.from({ length: 20 }, () => text(400)) })),
+    };
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "save_recipe_from_fit", arguments: meal } });
+    const size = Buffer.byteLength(body);
+    assert.ok(size > least && size <= 262144, `${size} bytes`);
+    const res = await post(null, { body });
+    assert.equal(res.status, 200, `${size} bytes`);
+    assert.equal((await res.json()).result.structuredContent.created, true);
+    const row = db.recipes.at(-1)!;
+    assert.equal(row.title, meal.title);
+    assert.deepEqual(row.recipeJson, {
+      title: meal.title, dishType: meal.dishType, servings: 20, prepMinutes: 600, cookMinutes: 600,
+      ingredients: meal.ingredients, stepSections: meal.stepSections, adultAppeal: meal.description,
+      nutrition: { calories: 5000, proteinG: 500, carbsG: 500, fatG: 500, fiberG: 500, sodiumMg: 10_000 },
+      source: { app: "fit", id: meal.sourceId },
+    });
+  }
+  assert.equal(db.recipes.length, 2);
 });
 
 test("list_pantry_recipes: per serving, and null for what nobody knows", async () => {

@@ -7,7 +7,7 @@ import { safeEqual } from "@/lib/safe-equal";
 // route (src/app/api/mcp/route.ts); who may use what is decided here.
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
-const MAX_BODY_BYTES = 65536;
+const MAX_BODY_BYTES = 256 * 1024;
 const MAX_BATCH = 20;
 
 /** A tool's own "no", in words for the caller. Nothing is said about any other error. */
@@ -111,7 +111,7 @@ export async function handleMcp(req: Request, serverInfo: { name: string; versio
   let message: unknown;
   try {
     const body = await readBody(req);
-    if (!body) return reply(413, { error: "the request is over 64 KiB" });
+    if (!body) return reply(413, { error: "the request is over 256 KiB" });
     message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
   } catch {
     return replyWith(rpcError(400, null, -32700, "Parse error"));
